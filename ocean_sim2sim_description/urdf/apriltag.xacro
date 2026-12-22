@@ -11,11 +11,13 @@
 
   Args (in the parent link frame, normally ${namespace}/base_link; deck top at z 1.30):
     parent, file (texture/mesh base name), tag_size [m] (black square edge), thickness [m],
-    xyz (centre of the plate bottom = on the deck top), yaw [rad] (0: image top = +x / bow), mass [kg]
+    xyz (centre of the plate bottom), yaw [rad] (0: image top = +x / bow), mass [kg],
+    stand [m]: height of a post under the plate centre (0 = none, the plate lies on the deck: xyz z = deck top).
+      The post (square, 0.03 m, white) is part of the plate link (visual + collision, no extra mass).
   Tag frame for detectors: centre of the top face, z up (= parent +z), x towards the image top.
 -->
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
-  <xacro:macro name="apriltag_plate" params="parent file tag_size thickness xyz yaw mass">
+  <xacro:macro name="apriltag_plate" params="parent file tag_size thickness xyz yaw mass stand:=0">
     <xacro:property name="edge" value="${tag_size * 10.0 / 8.0}"/>
     <link name="apriltag">
       <inertial>
@@ -37,6 +39,23 @@
           <box size="${edge} ${edge} ${thickness}"/>
         </geometry>
       </collision>
+      <xacro:if value="${stand > 0}">
+        <visual>
+          <origin xyz="0 0 ${-stand / 2}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.03 0.03 ${stand}"/>
+          </geometry>
+          <material name="apriltag_stand_white">
+            <color rgba="0.9 0.9 0.9 1"/>
+          </material>
+        </visual>
+        <collision>
+          <origin xyz="0 0 ${-stand / 2}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.03 0.03 ${stand}"/>
+          </geometry>
+        </collision>
+      </xacro:if>
     </link>
     <joint name="apriltag_joint" type="fixed">
       <parent link="${parent}"/>

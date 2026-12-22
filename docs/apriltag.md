@@ -2,8 +2,14 @@
 
 작성: 2026-12-22 · 패키지 `ocean_sim2sim_description`
 
-나중에 드론이 카메라로 보트를 따라가는 방식도 쓸 수 있게, 갑판에 AprilTag 판을 붙여 두었다.
-**지금은 태그 판만 있다.** 드론 카메라, 검출기 (`apriltag_ros`), 따라가기 노드는 추종을 하기로 정하면 그때 넣는다 (2026-12-22 사용자 결정).
+드론이 카메라로 보트를 따라가도록 (`drone_motion:=follow`, [`tag_follow.md`](tag_follow.md)) 보트에 AprilTag 판을 붙여 두었다.
+
+**2026-12-23 위치 바꿈**: 처음 (2026-12-22) 에는 로봇 base 뒤 갑판 위 (−0.45, 0, 1.30) 에 평평하게 붙였다.
+드론 카메라로 시험해 보니 그 자리는 쓸 수 없었다 (자세한 내용은 [`tag_follow.md`](tag_follow.md) 3 장):
+- 드론에서 뒤쪽을 보면 시선 사이에 팔이 있다. 드론 위치 9 곳 가운데 6 곳에서 검출률 0 %
+- 앞쪽 갑판 끝 (0.78, 0) 에 평평하게 두면 시작 자세의 그리퍼가 태그를 가린다. 바람 속 추종에서 검출률 46 %
+
+그래서 **갑판 앞 끝에 0.40 m 받침대를 세우고 그 위에** 판을 얹었다. 드론 카메라는 앞쪽 아래를 본다.
 
 ## 1. 붙인 것
 
@@ -12,7 +18,8 @@
 | 종류 | AprilTag `tag36h11`, ID 0 |
 | 크기 | 검은 사각형 한 변 0.20 m (검출기의 tag size). 흰 여백 1 칸 포함 판 0.25 m × 0.25 m |
 | 두께 | 3 mm |
-| 위치 | `wamv/base_link` (−0.45, 0, 1.30) = 갑판 위, 로봇 base (0, 0) 와 IMU (−0.15, 0) 뒤. 판이 차지하는 곳 x −0.575 ~ −0.325, y ±0.125 |
+| 위치 | `wamv/base_link` (0.90, 0, 1.70) = 갑판 앞 끝 (갑판 `top_base` x ≤ 0.925) 의 받침대 위, 갑판 윗면보다 0.40 m 높음. 로봇 base 기준 (0.90, 0, 0.40): 드론 자리 (x 0.45 ~ 0.65, z 0.70 ~ 0.80) 의 앞쪽 아래 |
+| 받침대 | 0.03 m × 0.03 m × 0.40 m 흰 사각 기둥, 판 링크의 일부 (겉모습 + 충돌, 질량 없음). `apriltag_stand:=0` = 받침대 없이 갑판 위에 놓음 (`apriltag_xyz` z 를 1.30 으로) |
 | 방향 | 위를 향함. 이미지 위쪽 = 보트 앞 (+x) |
 | 충돌 | 켬 (실제로 붙인 판: 드론이 떨어지면 닿고, 팔이 닿으면 다른 갑판 물체처럼 접촉으로 잡힘) |
 | 질량 | 모름 → 1e-5 kg (URDF 링크에 질량이 있어야 해서 넣은 값. 보트 링크에 합쳐지고 영향 없음) |
@@ -20,7 +27,7 @@
 
 ![위에서 본 태그](apriltag_top.png)
 
-(시험용 카메라를 태그 윗면 1.2 m 위에 잠깐 띄워 찍음. 화면 위 = 보트 앞: 위쪽이 UR5, 빨간 상자가 IMU)
+(2026-12-22 처음 위치 (−0.45, 0) 에서 찍음. 시험용 카메라를 태그 윗면 1.2 m 위에 잠깐 띄움. 화면 위 = 보트 앞: 위쪽이 UR5, 빨간 상자가 IMU)
 
 ## 2. 파일
 
@@ -42,15 +49,16 @@ AprilTag 3 라이브러리 (`pupil-apriltags`, `apriltag_ros` 가 쓰는 것과 
 | `apriltag_file` | `tag36h11_00000` | `meshes/apriltag/` 의 파일 이름 (다른 ID 는 `make_apriltag.py` 로 먼저 만든다) |
 | `apriltag_size` | `0.20` | 검은 사각형 한 변 [m] (판 = × 10 / 8) |
 | `apriltag_thickness` | `0.003` | 판 두께 [m] |
-| `apriltag_xyz` | `-0.45 0 1.30` | 판 바닥 중심, `wamv/base_link` 기준 [m] (갑판 윗면 z = 1.30) |
+| `apriltag_xyz` | `0.90 0 1.70` | 판 바닥 중심, `wamv/base_link` 기준 [m] (갑판 윗면 z = 1.30) |
+| `apriltag_stand` | `0.40` | 판 아래 받침대 높이 [m] (0 = 없음) |
 | `apriltag_yaw` | `0` | z 축 회전 [rad] |
 | `apriltag_mass` | `1e-5` | 판 질량 [kg] (실제 무게를 알면 넣는다) |
 
 ```bash
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py xacro_args:="apriltag_size:=0.15 apriltag_xyz:='-0.5 0 1.30'"
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py xacro_args:="apriltag_stand:=0 apriltag_xyz:='-0.45 0 1.30'"   # 처음 위치"
 ```
 
-## 4. 확인 (2026-12-22, headless, 잔잔한 물)
+## 4. 확인 (2026-12-22 처음 위치, headless, 잔잔한 물)
 
 | 항목 | 결과 |
 |---|---|
@@ -61,9 +69,10 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py xacro_args:="apriltag_size:
 | 손목 카메라 | 시작 자세에서 태그 안 보임 (검출 없음) → 정책 입력 영상에 들어가지 않음 |
 | 회귀 시험 | `regression.py --quick` 15/15 PASS (그리퍼, 보호 정지, 리셋, 잡기 데모; RTF 1.00) |
 
-## 5. 나중에 추종을 하게 되면 (지금은 하지 않음)
+새 위치 (받침대 위, 2026-12-23): 드론 카메라에서 0.35 ~ 0.6 m, 100 ~ 200 px 크기로 보인다. 시작 자세의 손목 카메라에는 보이지 않는다
+(손목 카메라는 위쪽 드론을 봄; 드론 위치 11 곳에서 확인). 검출 결과는 [`tag_follow.md`](tag_follow.md) 참고.
 
-- 드론에 카메라 (실제로 쓸 카메라의 화각·해상도·각도), `apriltag_ros` (Jazzy 패키지 `ros-jazzy-apriltag-ros`), 따라가기 노드
-- 따라가기는 지금 PX4 Offboard 위치 목표 경로 (`PX4Commander`) 를 그대로 쓰고, 목표만 "world 고정점" → "태그 위치 + 상대 오프셋" 으로 바뀐다
-- 드론이 배에 대한 상대 위치로 움직이게 되므로, 보트 떠밀림을 드론이 따라가며 상쇄한다 (지금 일부러 남겨 둔 떠밀림 현상과 목적이 다름)
-- Isaac Sim 에도 같은 태그를 붙일지는 그때 정한다 (지금 위치는 손목 카메라에 안 보여 정책 입력과는 무관)
+## 5. 추종
+
+추종은 [`tag_follow.md`](tag_follow.md) 에 정리했다 (`ocean_sim2sim_follow` 패키지, `drone_motion:=follow`).
+Isaac Sim 에도 같은 태그를 붙일지는 정하지 않았다. 받침대 위 태그는 손목 카메라에 보이지 않으므로 정책 입력과는 관계없다.
