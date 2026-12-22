@@ -169,9 +169,12 @@ frame `odom` = 에피소드 시작 (리셋이 끝난 순간) 의 로봇 base 자
 ### 드론에 부는 바람
 
 launch 인자 `wind_speed`, `wind_direction`, `wind_gust` ([`waves.md`](waves.md) 6 장) 는 보트 (`vrx::USVWind`) 와 드론에 같이 분다.
+`drone_wind:=false` 면 보트에만 분다 (드론 공기저항은 바람 없는 공기 기준, `MPC_THR_HOVER` 는 PX4 기본값).
 bridge 가 VRX 바람 토픽 `/vrx/debug/wind/speed` (돌풍 포함), `/vrx/debug/wind/direction` 을 받아 추력 모델의 공기저항에 넣는다:
 `F = R · (−D · Rᵀ (v − w))`, D = (0.5, 0.3, 0) 몸체 축 (Pegasus 값 그대로). 바람이 없으면 (토픽 값 0) 예전과 같다 (Isaac Sim 에는 바람 없음).
-bridge 파라미터 `wind:=false` = 드론에 바람 끔. 상태 JSON `wind` = 지금 드론이 받는 바람 (world x, y).
+bridge 파라미터 `wind` (launch `drone_wind`) false = 드론에 바람 끔. 상태 JSON `wind` = 지금 드론이 받는 바람 (world x, y).
+확인 (2026-12-23, 옆바람 5 m/s, 20 s): `drone_wind:=false` → 보트 떠밀림 10.8 cm/s, 드론 기울기 0.1°, hover 오차 0.02 m.
+기본 (true) → 기울기 10.9°, hover 오차 0.08 m
 
 - 기울기 (측정, 일정한 바람): 5 m/s 옆바람 (몸체 y, D 0.3) → 10.6 ~ 10.8°. 예상 atan(0.3·5 / (0.8·9.81)) = 11°.
   앞뒤 바람 (몸체 x, D 0.5): 3 m/s → 10.8° (예상 11°), 5 m/s → 17.7° (예상 18°)
@@ -187,7 +190,7 @@ PX4 로그 (`vehicle_local_position_setpoint`) 를 보니 속도 목표가 −0.
 (hover thrust 추정기 `MPC_USE_HTE` 는 켜져 있지만 수직 축만 고친다.)
 
 - 고침: **바람이 있는 실행에서만** 기체 값 `MPC_THR_HOVER` = 0.379 를 PX4 에 넣는다 (`px4_link.hover_throttle`, isaac_flight.yaml 의 질량·추력 상수·모터 매핑에서 계산).
-  `wamv_arm.launch.py` 가 `wind_speed` / `wind_gust` (없으면 world 파일 값) 가 0 보다 크면 bridge 파라미터 `hover_thrust` 를 `model` 로, 아니면 `px4` 로 준다
+  `wamv_arm.launch.py` 가 `wind_speed` / `wind_gust` (없으면 world 파일 값) 가 0 보다 크고 `drone_wind` 가 true 면 bridge 파라미터 `hover_thrust` 를 `model` 로, 아니면 `px4` 로 준다
 - 결과 (5 m/s, 돌풍 1, 120 s, 정지 hover): 평균 오차 0.60 m → **0.12 m** (남은 것은 돌풍 2 s 주기 흔들림, 120 s 동안 쌓이는 오차 없음)
 - 바람이 없으면 PX4 기본 0.5 (Isaac Sim 과 같은 동작: 수평 적분이 조금씩 새는 상태). 처음에는 늘 기체 값을 쓰게 했다.
   그랬더니 잔잔한 물에서 놓은 뒤 정착이 느려졌다 (5 s 뒤 앞뒤 4.8 cm, 전에는 1 cm 안팎). 그래서 파지 데모 접근이 시간 초과됐다.

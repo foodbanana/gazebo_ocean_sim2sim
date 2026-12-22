@@ -110,6 +110,7 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `wind_speed` | (empty = world file value, 0) | mean wind [m/s] (`vrx::USVWind` on the boat; the PX4 drone feels the same wind in its drag). [`docs/waves.md`](docs/waves.md) 6 |
 | `wind_direction` | (empty = world file value) | direction [rad] the wind blows to, from world +x (same convention as `wave_direction`) |
 | `wind_gust` | (empty = world file value, 0) | gust standard deviation [m/s] (time constant 2 s, fixed seed) |
+| `drone_wind` | `true` | `drone_mode:=px4`: `true` = the drone gets the same wind as the boat, `false` = wind on the boat only ([`docs/drone_px4.md`](docs/drone_px4.md) 9) |
 | `drone_mode` | `px4` | `px4`: PX4 SITL v1.16.0 flies the drone (venv + PX4-Autopilot needed). `fixed`: drone held still on a world-fixed anchor. `none`: no drone (boat motion recordings) |
 | `ground_truth` | `false` | `true`: boat ground truth (pose, body-frame velocity) every physics step on `/sim/boat_ground_truth` ([`docs/recording.md`](docs/recording.md)) |
 | `drone_motion` | `hover` | `px4` only. `static`: hold the hover point. `hover`: sine motion around it (Isaac Sim data collection setting). `rc`: a pilot flies it with the real transmitter after the air start ([`docs/teleop.md`](docs/teleop.md)). `follow`: the drone follows the boat by the AprilTag with its own camera ([`docs/tag_follow.md`](docs/tag_follow.md)) |
@@ -242,7 +243,7 @@ Run with the main launch up (except `regression.py`, which starts its own). Repo
 | `ros2 run ocean_sim2sim_drone rc_watch.py [--port DEV]` | transmitter serial values and mapped sticks (no sim) | [`docs/teleop.md`](docs/teleop.md) |
 | `ros2 run ocean_sim2sim_recording record_run.py <name> --arm fixed\|scripted [--duration 900] [--wave-gain G] [--wave-direction-deg D]` | boat motion recording run for the ship motion predictor (own headless sim, mcap bag, meta.json, 100 Hz table) | [`docs/recording.md`](docs/recording.md) |
 | `ros2 run ocean_sim2sim_recording e2_sign_check.py` | frames and signs in calm water (gravity, bow up) | [`docs/recording.md`](docs/recording.md) |
-| `ros2 run ocean_sim2sim_follow follow_eval.py run <name> [--drone-motion static\|hover\|follow] [--follow-mode hold\|sweep] [--wind-speed S --wind-direction-deg D --wind-gust G] [--wave-gain G]` | boat drift, drone tilt / hover error, drone position relative to the robot base (reach box), tag detection (own headless sim); `table DIRS` compares runs | [`docs/tag_follow.md`](docs/tag_follow.md) |
+| `ros2 run ocean_sim2sim_follow follow_eval.py run <name> [--drone-motion static\|hover\|follow] [--follow-mode hold\|sweep] [--wind-speed S --wind-direction-deg D --wind-gust G] [--no-drone-wind] [--wave-gain G]` | boat drift, drone tilt / hover error, drone position relative to the robot base (reach box), tag detection (own headless sim); `table DIRS` compares runs | [`docs/tag_follow.md`](docs/tag_follow.md) |
 | `ros2 run ocean_sim2sim_follow check_follow.py` | offline checks of the follow chain (camera frames, synthetic tag detection, filter, follow logic; no sim) | [`docs/tag_follow.md`](docs/tag_follow.md) |
 
 ### Policy inference

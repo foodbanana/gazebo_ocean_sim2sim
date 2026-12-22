@@ -2,7 +2,8 @@
 """Wind / waves / tag follow evaluation runs (docs/tag_follow.md): one condition per call.
 
   follow_eval.py run NAME [--world ...] [--wave-gain G] [--wave-direction-deg D] [--wind-speed S]
-                 [--wind-direction-deg D] [--wind-gust G] [--drone-mode px4|none] [--drone-motion static|follow]
+                 [--wind-direction-deg D] [--wind-gust G] [--no-drone-wind] [--drone-mode px4|none]
+                 [--drone-motion static|follow]
                  [--follow-mode hold|sweep] [--drone-camera] [--episodes N] [--duration S] [--pos-base X Y Z] [--retry]
   follow_eval.py table DIR [DIR ...]     summary table of finished runs
 
@@ -424,6 +425,8 @@ class Run:
             la['wave_direction'] = repr(math.radians(a.wave_direction_deg))
         if a.wind_direction_deg is not None:
             la['wind_direction'] = repr(math.radians(a.wind_direction_deg))
+        if a.drone_mode == 'px4' and a.no_drone_wind:
+            la['drone_wind'] = 'false'
         return la
 
     def launch_text(self):
@@ -661,6 +664,7 @@ def main():
     r.add_argument('--wind-speed', type=float)
     r.add_argument('--wind-direction-deg', type=float)
     r.add_argument('--wind-gust', type=float)
+    r.add_argument('--no-drone-wind', action='store_true', help='wind on the boat only (launch drone_wind:=false)')
     r.add_argument('--drone-mode', choices=('px4', 'none'), default='px4')
     r.add_argument('--drone-motion', choices=('static', 'hover', 'follow'), default='static')
     r.add_argument('--follow-mode', choices=('hold', 'sweep'), default='hold')

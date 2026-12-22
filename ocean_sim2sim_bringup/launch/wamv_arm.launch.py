@@ -196,8 +196,13 @@ def launch(context, *args, **kwargs):
                                               **({'drone_sdf': drone_sdf_path} if drone_sdf_path else {})}])
     nodes = [cleanup, sim, rsp, spawner, interface, stop_on_interface_exit, sensor_bridge, scene_bridge, scene]
     if arg('drone_mode') == 'px4':
-        # PX4 MPC_THR_HOVER: the airframe value with wind, the PX4 default (= Isaac Sim) without (docs/drone_px4.md 9)
-        hover_thrust = 'model' if _windy(arg('world'), arg('wind_speed'), arg('wind_gust')) else 'px4'
+        drone_wind = arg('drone_wind').lower()
+        if drone_wind not in ('true', 'false'):
+            raise RuntimeError(f"drone_wind must be true or false: {arg('drone_wind')}")
+        drone_wind = drone_wind == 'true'
+        # PX4 MPC_THR_HOVER: the airframe value with wind on the drone, the PX4 default (= Isaac Sim) without
+        # (docs/drone_px4.md 9)
+        hover_thrust = 'model' if drone_wind and _windy(arg('world'), arg('wind_speed'), arg('wind_gust')) else 'px4'
         # PX4 SITL bridge (ocean_sim2sim_drone, docs/drone_px4.md). Needs the Python venv with pymavlink: launch from a
         # terminal where ~/vrx_ws/.venv is activated (README). It starts PX4 itself (px4_dir).
         nodes.append(Node(
@@ -207,7 +212,7 @@ def launch(context, *args, **kwargs):
             parameters=[{'px4_dir': arg('px4_dir'), 'prop_spin': arg('prop_spin').lower() in ('true', '1', 'yes'),
                          # drone_motion rc: the real transmitter flies the drone after the air start (docs/teleop.md)
                          'rc': arg('drone_motion') == 'rc', 'rc_port': arg('rc_port'),
-                         'hover_thrust': hover_thrust}]))
+                         'hover_thrust': hover_thrust, 'wind': drone_wind}]))
     if cam:
         # drone camera Gazebo -> ROS, tag detection + boat filter + follow setpoints (venv: pupil-apriltags, README)
         c = fcfg['camera']
@@ -266,11 +271,13 @@ def generate_launch_description():
         ('wave_period', '', 'VRX wavefield peak period [s] (empty = world file value)'),
         ('wave_direction', '', 'VRX wavefield mean direction [rad], 0 = waves travel to +x = towards the bow at start '
                                '(empty = world file value, 0)'),
-        ('wind_speed', '', 'mean wind speed [m/s] (vrx::USVWind on the boat; the PX4 drone gets the same wind; empty = '
-                           'world file value, 0). docs/waves.md'),
+        ('wind_speed', '', 'mean wind speed [m/s] (vrx::USVWind on the boat; the PX4 drone gets the same wind unless '
+                           'drone_wind:=false; empty = world file value, 0). docs/waves.md'),
         ('wind_direction', '', 'wind direction [rad] the wind blows TO, 0 = +x = towards the bow at start (same as '
                                'wave_direction; empty = world file value, 240 deg = 4.19 rad)'),
         ('wind_gust', '', 'gust standard deviation [m/s] (time constant 2 s, fixed seed; empty = world file value, 0)'),
+        ('drone_wind', 'true', 'drone_mode px4: true = the drone gets the same wind as the boat (drag on the air-relative '
+                               'velocity), false = wind on the boat only. docs/drone_px4.md 9'),
         ('drone_mode', 'px4', 'px4 = PX4 SITL flies the drone (venv + PX4-Autopilot needed); fixed = held on a world '
                               'anchor; none = no drone (boat motion recordings)'),
         ('ground_truth', 'false', 'true = boat ground truth pose / body-frame velocity every physics step on '

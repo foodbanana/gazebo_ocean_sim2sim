@@ -82,7 +82,7 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wind_speed:=5 wind_directio
 - 회전 토크: −2 · c_z · w_x · w_y. 이것도 보트 방향과 관계없다. 그래서 비스듬한 바람 (축이 아닌 방향, 예 240°) 은 보트를 **계속 돌린다** (바람을 향해 서는 복원이 없음).
   축 방향 바람 (0°, 90°, ...) 은 토크 0
 - 풍속 토픽 `/vrx/debug/wind/speed` (평균 + 돌풍), `/vrx/debug/wind/direction` [deg]. world 의 `update_rate` 를 10 → 50 Hz 로 올렸다 (드론이 이 값을 읽으므로. 벽시계 기준)
-- **드론에도 같은 바람이 분다**: PX4 bridge 가 위 토픽을 읽어 드론 공기저항에 v − w 를 쓴다 ([`drone_px4.md`](drone_px4.md) 9 장). Isaac Sim 드론에는 바람이 없다
+- **드론에도 같은 바람이 분다** (`drone_wind:=false` 면 보트에만): PX4 bridge 가 위 토픽을 읽어 드론 공기저항에 v − w 를 쓴다 ([`drone_px4.md`](drone_px4.md) 9 장). Isaac Sim 드론에는 바람이 없다
 - 바람이 있으면 PX4 `MPC_THR_HOVER` 를 기체 값으로 바꾼다 (launch 가 자동, [`drone_px4.md`](drone_px4.md) 9 장)
 - `record_run.py` 도 `--wind-speed`, `--wind-direction-deg`, `--wind-gust` 를 받고, meta.json `wind` 에 실제 값을 적는다
 

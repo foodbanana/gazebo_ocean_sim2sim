@@ -102,7 +102,7 @@ ros2 run ocean_sim2sim_follow check_follow.py                                   
 
 ## 4. 바람과 PX4 (요약)
 
-- 바람 인자 `wind_speed` / `wind_direction` / `wind_gust`: 보트와 드론에 같이 분다 ([`waves.md`](waves.md) 6 장, [`drone_px4.md`](drone_px4.md) 9 장)
+- 바람 인자 `wind_speed` / `wind_direction` / `wind_gust`: 보트와 드론에 같이 분다. `drone_wind:=false` (follow_eval `--no-drone-wind`) 면 보트에만 ([`waves.md`](waves.md) 6 장, [`drone_px4.md`](drone_px4.md) 9 장)
 - PX4 가 바람 아래쪽으로 0.6 m 밀려 있던 문제: 바람이 있을 때만 `MPC_THR_HOVER` 를 기체 값 0.379 로 넣어 고침 (0.6 → 0.12 m; 바람이 없으면 Isaac 과 같은 PX4 기본값)
 - 공중 시작 동안 보트가 떠밀린 만큼은 scene 의 접근 단계가 hover 점까지 데려간다 ([`drone_px4.md`](drone_px4.md) 3 장 7)
 
