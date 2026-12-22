@@ -1,0 +1,15 @@
+# AprilTag tag36h11 id 0 plate (make_apriltag.py)
+newmtl tag
+Ka 1 1 1
+Kd 1 1 1
+Ks 0 0 0
+Ns 1
+illum 1
+map_Kd tag36h11_00000.png
+
+newmtl plate
+Ka 1 1 1
+Kd 0.95 0.95 0.95
+Ks 0 0 0
+Ns 1
+illum 1

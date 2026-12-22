@@ -129,6 +129,7 @@ Useful `xacro_args` (boat: `wamv_with_arm.urdf.xacro`, arm: `ur5_rh_p12_d435i.ur
 | `gripper_friction` | `0.6` | finger friction coefficient |
 | `kinematics_params` | `ur_description` UR5 default | UR calibration file of your robot |
 | `mount_variant` | `t10` | wrist camera mount (`t10` / `t7` / `t0` = camera tilt 10 / 7 / 0 deg) |
+| `apriltag` | `true` | AprilTag plate on the deck behind the robot base (tag36h11 id 0, 0.20 m tag, 3 mm, collision on; `apriltag_size`, `apriltag_xyz`, `apriltag_file`, ... [`docs/apriltag.md`](docs/apriltag.md)). `false` = none |
 | `gripper_yaw` | `1.5708` | gripper rotation about the tool axis |
 | `wrist_camera_update_rate` | `30` | wrist camera rate [Hz] |
 | `arm_xacro` / `arm_root_link` | UR5 + RH-P12-RN + D435i / `robot_mount` | arm to mount and its root link ([below](#boat-with-an-arm)) |
@@ -319,6 +320,7 @@ Arm control: `gz_ros2_control` with `joint_trajectory_controller` (position) for
 | [`docs/waves.md`](docs/waves.md) | wave settings and measured base motion per wave gain, comparison with the Isaac Sim moving base |
 | [`docs/policy.md`](docs/policy.md) | openpi policy client (`policy_client_node.py`) |
 | [`docs/regression.md`](docs/regression.md) | one-command regression suite (`regression.py`), checks and expected values |
+| [`docs/apriltag.md`](docs/apriltag.md) | AprilTag plate on the boat deck (for a later drone-follows-boat option) |
 | [`docs/teleop.md`](docs/teleop.md) | PICO VR arm teleop, transmitter drone teleop, episode recording, IMU plots |
 | [`docs/recording.md`](docs/recording.md) | boat motion recordings for the ship motion predictor: files, format, topic / item table, E1 E2 E3 E6 |
 

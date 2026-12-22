@@ -1,0 +1,55 @@
+<?xml version="1.0"?>
+<!--
+  AprilTag plate fixed on the boat deck (docs/apriltag.md). For a later option: a drone camera that follows the boat by
+  the tag. Only the plate for now (no drone camera, no detector).
+
+  Plate = mesh meshes/apriltag/<file>.obj (unit box, tag texture on top, white sides; scripts/make_apriltag.py),
+  scaled to the plate size: 10 x 10 cells = white quiet zone 1 + black square 8 (= tag size of AprilTag detectors,
+  apriltag_ros "size") + white quiet zone 1  ->  plate edge = tag_size x 10 / 8.
+  Collision on (a real plate on the deck: the drone can land on it, the arm touches it like any deck object).
+  Mass: unknown -> 1e-5 kg (a URDF link needs a mass; lumped into the hull link, no effect on the boat).
+
+  Args (in the parent link frame, normally ${namespace}/base_link; deck top at z 1.30):
+    parent, file (texture/mesh base name), tag_size [m] (black square edge), thickness [m],
+    xyz (centre of the plate bottom = on the deck top), yaw [rad] (0: image top = +x / bow), mass [kg]
+  Tag frame for detectors: centre of the top face, z up (= parent +z), x towards the image top.
+-->
+<robot xmlns:xacro="http://ros.org/wiki/xacro">
+  <xacro:macro name="apriltag_plate" params="parent file tag_size thickness xyz yaw mass">
+    <xacro:property name="edge" value="${tag_size * 10.0 / 8.0}"/>
+    <link name="apriltag">
+      <inertial>
+        <origin xyz="0 0 ${thickness / 2}" rpy="0 0 0"/>
+        <mass value="${mass}"/>
+        <inertia ixx="${mass * (edge * edge + thickness * thickness) / 12 + 1e-12}" ixy="0" ixz="0"
+                 iyy="${mass * (edge * edge + thickness * thickness) / 12 + 1e-12}" iyz="0"
+                 izz="${mass * edge * edge / 6 + 1e-12}"/>
+      </inertial>
+      <visual>
+        <origin xyz="0 0 ${thickness / 2}" rpy="0 0 0"/>
+        <geometry>
+          <mesh filename="package://ocean_sim2sim_description/meshes/apriltag/${file}.obj" scale="${edge} ${edge} ${thickness}"/>
+        </geometry>
+      </visual>
+      <collision>
+        <origin xyz="0 0 ${thickness / 2}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${edge} ${edge} ${thickness}"/>
+        </geometry>
+      </collision>
+    </link>
+    <joint name="apriltag_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="apriltag"/>
+      <origin xyz="${xyz}" rpy="0 0 ${yaw}"/>
+    </joint>
+    <!-- tag frame for a detector (top face centre); a massless frame link, kept by preserveFixedJoint off -> lumped,
+         so it exists in the URDF / TF (robot_state_publisher) only -->
+    <link name="apriltag_frame"/>
+    <joint name="apriltag_frame_joint" type="fixed">
+      <parent link="apriltag"/>
+      <child link="apriltag_frame"/>
+      <origin xyz="0 0 ${thickness}" rpy="0 0 0"/>
+    </joint>
+  </xacro:macro>
+</robot>

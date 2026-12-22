@@ -78,6 +78,23 @@
     <xacro:include filename="$(arg arm_gazebo_xacro)"/>
   </xacro:if>
 
+  <!-- ===== AprilTag plate on the deck (docs/apriltag.md): behind the robot base and the IMU, out of the wrist camera
+       view. Plate 0.25 m (tag 0.20 m black square), 3 mm, collision on, mass unknown (1e-5 kg). apriltag:=false = none.
+       Other id N: make it with scripts/make_apriltag.py (option id), then apriltag_file:=tag36h11_0000N ===== -->
+  <xacro:arg name="apriltag" default="true"/>
+  <xacro:arg name="apriltag_file" default="tag36h11_00000"/>
+  <xacro:arg name="apriltag_size" default="0.20"/>
+  <xacro:arg name="apriltag_thickness" default="0.003"/>
+  <xacro:arg name="apriltag_xyz" default="-0.45 0 1.30"/>
+  <xacro:arg name="apriltag_yaw" default="0"/>
+  <xacro:arg name="apriltag_mass" default="1e-5"/>
+  <xacro:if value="$(arg apriltag)">
+    <xacro:include filename="$(find ocean_sim2sim_description)/urdf/apriltag.xacro"/>
+    <xacro:apriltag_plate parent="${namespace}/base_link" file="$(arg apriltag_file)" tag_size="$(arg apriltag_size)"
+                          thickness="$(arg apriltag_thickness)" xyz="$(arg apriltag_xyz)" yaw="$(arg apriltag_yaw)"
+                          mass="$(arg apriltag_mass)"/>
+  </xacro:if>
+
   <!-- ===== operator views (GUI only, not recorded): Side / Top cameras on the arm root link, as Isaac Sim aux viewports.
        wamv_arm.launch.py sets aux_views:=true with the GUI (aux_views.xacro, docs/teleop.md) ===== -->
   <xacro:arg name="aux_views" default="false"/>
