@@ -12,6 +12,8 @@
 #   6. ros_gz_bridge for the arm sensors (wrist camera -> /cam/wrist/color/*).
 #   7. scene_node (drone to grasp, /sim/drone_kill, /sim/reset) + its Gazebo bridges (also /sim/robot_contacts for the
 #      protective stop). drone_mode:=none = no drone (boat motion recordings, ocean_sim2sim_recording).
+#   drone_motion:=follow (PX4): the drone follows the boat by the deck AprilTag with its own camera (ocean_sim2sim_follow
+#   tag_follow_node, docs/tag_follow.md); drone_camera:=true without follow = the camera + the node watching the tag only.
 #   ground_truth:=true adds the boat ground truth (GroundTruthPublisher on wamv/base_link, every physics step) on
 #   /sim/boat_ground_truth (nav_msgs/Odometry), docs/recording.md.
 #      It exits on an invalid command -> the whole launch shuts down (no silent fallback).
@@ -41,10 +43,23 @@ def launch(context, *args, **kwargs):
     def arg(name):
         return LaunchConfiguration(name).perform(context)
 
-    if arg('drone_motion') not in ('static', 'hover', 'rc'):
-        raise RuntimeError(f"drone_motion must be static, hover or rc: {arg('drone_motion')}")
+    if arg('drone_motion') not in ('static', 'hover', 'rc', 'follow'):
+        raise RuntimeError(f"drone_motion must be static, hover, rc or follow: {arg('drone_motion')}")
     if arg('drone_motion') == 'rc' and arg('drone_mode') != 'px4':
         raise RuntimeError('drone_motion:=rc needs drone_mode:=px4 (the transmitter flies the PX4 drone)')
+    if arg('drone_motion') == 'follow' and arg('drone_mode') != 'px4':
+        raise RuntimeError('drone_motion:=follow needs drone_mode:=px4 (the follow node sends PX4 setpoints)')
+    if arg('follow_mode') not in ('hold', 'sweep'):
+        raise RuntimeError(f"follow_mode must be hold or sweep: {arg('follow_mode')}")
+    cam = arg('drone_camera').lower()
+    if cam not in ('', 'true', 'false'):
+        raise RuntimeError(f"drone_camera must be true, false or empty (= on with drone_motion follow): {arg('drone_camera')}")
+    follow = arg('drone_motion') == 'follow'
+    cam = follow if cam == '' else cam == 'true'
+    if follow and not cam:
+        raise RuntimeError('drone_motion:=follow needs the drone camera (drone_camera:=false given)')
+    if cam and arg('drone_mode') != 'px4':
+        raise RuntimeError('drone_camera:=true needs drone_mode:=px4 (the tag node uses the PX4 pose estimate)')
     if arg('drone_mode') not in ('px4', 'fixed', 'none'):
         raise RuntimeError(f"drone_mode must be px4, fixed or none: {arg('drone_mode')}")
     ground_truth = arg('ground_truth').lower()
@@ -116,10 +131,27 @@ def launch(context, *args, **kwargs):
         target_action=interface,
         on_exit=[EmitEvent(event=Shutdown(reason='ocean_sim2sim_interface exited'))]))
 
-    # remove the temporary URDF when the launch ends (Ctrl+C or Gazebo closed)
+    # drone camera for the tag follow: the drone model with the camera sensor in a temporary file (scene spawns it)
+    drone_sdf_path = None
+    if cam:
+        # imported here: ocean_sim2sim_follow is only needed with the drone camera (and it depends on
+        # ocean_sim2sim_recording, which depends on this package: not a declared dependency, no cycle)
+        from ocean_sim2sim_follow import camera as follow_camera
+        follow_config = arg('follow_config') or os.path.join(
+            get_package_share_directory('ocean_sim2sim_follow'), 'config', 'tag_follow.yaml')
+        fcfg = follow_camera.load_config(follow_config)
+        model = os.path.join(get_package_share_directory('ocean_sim2sim_gazebo'), 'models', 'iris_075', 'model.sdf')
+        with open(model, encoding='utf-8') as f:
+            drone_sdf = follow_camera.add_to_model(f.read(), fcfg['camera'])
+        fd, drone_sdf_path = tempfile.mkstemp(prefix='ocean_sim2sim_drone_', suffix='.sdf')
+        with os.fdopen(fd, 'w') as f:
+            f.write(drone_sdf)
+
+    # remove the temporary URDF (and drone model) when the launch ends (Ctrl+C or Gazebo closed)
     def remove_urdf(_context):
-        if os.path.exists(urdf_path):
-            os.remove(urdf_path)
+        for path in (urdf_path, drone_sdf_path):
+            if path and os.path.exists(path):
+                os.remove(path)
     cleanup = RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=remove_urdf)]))
 
     # 6. arm sensors (cameras) Gazebo -> ROS
@@ -159,7 +191,9 @@ def launch(context, *args, **kwargs):
         executable='scene_node',
         output='screen',
         parameters=[arg('interface_config'), {'world': world, 'drone_mode': arg('drone_mode'),
-                                              'drone_motion': arg('drone_motion'), 'hover_preset': arg('hover_preset')}])
+                                              'drone_motion': arg('drone_motion'), 'hover_preset': arg('hover_preset'),
+                                              'follow_mode': arg('follow_mode'), 'tag_observe': cam and not follow,
+                                              **({'drone_sdf': drone_sdf_path} if drone_sdf_path else {})}])
     nodes = [cleanup, sim, rsp, spawner, interface, stop_on_interface_exit, sensor_bridge, scene_bridge, scene]
     if arg('drone_mode') == 'px4':
         # PX4 MPC_THR_HOVER: the airframe value with wind, the PX4 default (= Isaac Sim) without (docs/drone_px4.md 9)
@@ -174,6 +208,22 @@ def launch(context, *args, **kwargs):
                          # drone_motion rc: the real transmitter flies the drone after the air start (docs/teleop.md)
                          'rc': arg('drone_motion') == 'rc', 'rc_port': arg('rc_port'),
                          'hover_thrust': hover_thrust}]))
+    if cam:
+        # drone camera Gazebo -> ROS, tag detection + boat filter + follow setpoints (venv: pupil-apriltags, README)
+        c = fcfg['camera']
+        nodes.append(Node(
+            package='ros_gz_bridge',
+            executable='parameter_bridge',
+            name='drone_camera_bridge',
+            output='screen',
+            arguments=[f"{c['image_topic']}@sensor_msgs/msg/Image[gz.msgs.Image",
+                       f"{c['info_topic']}@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo"],
+            parameters=[{'use_sim_time': True}]))
+        nodes.append(Node(
+            package='ocean_sim2sim_follow',
+            executable='tag_follow_node.py',
+            output='screen',
+            parameters=[{'config': follow_config}]))
     return nodes
 
 
@@ -225,8 +275,15 @@ def generate_launch_description():
                               'anchor; none = no drone (boat motion recordings)'),
         ('ground_truth', 'false', 'true = boat ground truth pose / body-frame velocity every physics step on '
                                   '/sim/boat_ground_truth (nav_msgs/Odometry), docs/recording.md'),
-        ('drone_motion', 'hover', 'px4: static, hover (sine around the hover point, Isaac Sim collection setting) or rc '
-                                  '(real transmitter via the Pico serial device after the air start, docs/teleop.md)'),
+        ('drone_motion', 'hover', 'px4: static, hover (sine around the hover point, Isaac Sim collection setting), rc '
+                                  '(real transmitter via the Pico serial device after the air start, docs/teleop.md) or '
+                                  'follow (the drone follows the boat by the deck AprilTag, docs/tag_follow.md)'),
+        ('follow_mode', 'hold', 'drone_motion follow: hold (keep the hover point relative to the tag) or sweep (back and '
+                                'forth at constant speed relative to the tag, config follow.sweep). docs/tag_follow.md'),
+        ('drone_camera', '', 'camera on the drone for the tag follow (empty = on with drone_motion follow; true without '
+                             'follow = the follow node only watches the tag). px4 only'),
+        ('follow_config', '', 'ocean_sim2sim_follow config (camera, tag, detector, filter, follow); empty = '
+                              'ocean_sim2sim_follow config/tag_follow.yaml'),
         ('rc_port', '', 'drone_motion rc: serial device of the Pico (empty = config/rc_input.yaml port: auto = the MicroPython Pico '
                    'found in /dev/serial/by-id)'),
         ('hover_preset', 'mid', 'px4 hover sine preset: small | mid | big (Isaac Sim drone_iris.yaml)'),

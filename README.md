@@ -68,6 +68,8 @@ python3 -m venv --system-site-packages .venv && touch .venv/COLCON_IGNORE
 # numpy < 2 is satisfied by the system numpy 1.26 (not replaced)
 .venv/bin/python -m pip install websockets==17.3 msgpack==1.2.3 dm-tree==0.1.10 absl-py==2.5.1
 .venv/bin/python -m pip install "openpi-client @ git+https://github.com/Physical-Intelligence/openpi.git#subdirectory=packages/openpi-client"
+# AprilTag detector for the drone tag follow (ocean_sim2sim_follow, drone_motion:=follow)
+.venv/bin/python -m pip install pupil-apriltags==1.0.4.post11
 #   (or from a local openpi clone / your fork: .venv/bin/python -m pip install -e <openpi>/packages/openpi-client)
 
 # build with the venv active, so the Python entry points use the venv interpreter
@@ -105,9 +107,15 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `wave_gain` | (empty = world file value) | VRX wavefield gain ([`docs/waves.md`](docs/waves.md)) |
 | `wave_period` | (empty = world file value) | VRX wavefield peak period [s] |
 | `wave_direction` | (empty = world file value, 0) | VRX wavefield mean direction [rad] the waves travel to, from world +x (0 = towards the bow at start) |
+| `wind_speed` | (empty = world file value, 0) | mean wind [m/s] (`vrx::USVWind` on the boat; the PX4 drone feels the same wind in its drag). [`docs/waves.md`](docs/waves.md) 6 |
+| `wind_direction` | (empty = world file value) | direction [rad] the wind blows to, from world +x (same convention as `wave_direction`) |
+| `wind_gust` | (empty = world file value, 0) | gust standard deviation [m/s] (time constant 2 s, fixed seed) |
 | `drone_mode` | `px4` | `px4`: PX4 SITL v1.16.0 flies the drone (venv + PX4-Autopilot needed). `fixed`: drone held still on a world-fixed anchor. `none`: no drone (boat motion recordings) |
 | `ground_truth` | `false` | `true`: boat ground truth (pose, body-frame velocity) every physics step on `/sim/boat_ground_truth` ([`docs/recording.md`](docs/recording.md)) |
-| `drone_motion` | `hover` | `px4` only. `static`: hold the hover point. `hover`: sine motion around it (Isaac Sim data collection setting). `rc`: a pilot flies it with the real transmitter after the air start ([`docs/teleop.md`](docs/teleop.md)) |
+| `drone_motion` | `hover` | `px4` only. `static`: hold the hover point. `hover`: sine motion around it (Isaac Sim data collection setting). `rc`: a pilot flies it with the real transmitter after the air start ([`docs/teleop.md`](docs/teleop.md)). `follow`: the drone follows the boat by the AprilTag with its own camera ([`docs/tag_follow.md`](docs/tag_follow.md)) |
+| `follow_mode` | `hold` | `drone_motion:=follow`: `hold` = keep the hover point relative to the tag; `sweep` = back and forth at constant speed relative to the tag (`tag_follow.yaml` follow.sweep) |
+| `drone_camera` | (empty = on with `follow`) | camera on the drone (`px4` only). `true` without `follow`: the follow node only watches the tag (detection / filter logged, drone not moved) |
+| `follow_config` | (empty = `ocean_sim2sim_follow/config/tag_follow.yaml`) | drone camera, tag, detector, filter and follow parameters |
 | `rc_port` | (empty = `rc_input.yaml` port: `auto`) | `drone_motion:=rc`: serial device of the Pico that reads the transmitter receiver. `auto` finds the one `/dev/serial/by-id` entry named `usb-MicroPython_Board...` (error with the list if none or several) |
 | `hover_preset` | `mid` | `px4` + `hover` only: sine amplitude `small` / `mid` / `big` (Isaac Sim `drone_iris.yaml`) |
 | `prop_spin` | `true` | `px4` only: props turn for show (Isaac Sim rule). `false`: props held still |
@@ -129,7 +137,7 @@ Useful `xacro_args` (boat: `wamv_with_arm.urdf.xacro`, arm: `ur5_rh_p12_d435i.ur
 | `gripper_friction` | `0.6` | finger friction coefficient |
 | `kinematics_params` | `ur_description` UR5 default | UR calibration file of your robot |
 | `mount_variant` | `t10` | wrist camera mount (`t10` / `t7` / `t0` = camera tilt 10 / 7 / 0 deg) |
-| `apriltag` | `true` | AprilTag plate on the deck behind the robot base (tag36h11 id 0, 0.20 m tag, 3 mm, collision on; `apriltag_size`, `apriltag_xyz`, `apriltag_file`, ... [`docs/apriltag.md`](docs/apriltag.md)). `false` = none |
+| `apriltag` | `true` | AprilTag plate on a 0.40 m post at the front edge of the deck (tag36h11 id 0, 0.20 m tag, 3 mm, collision on; `apriltag_size`, `apriltag_xyz`, `apriltag_stand`, `apriltag_file`, ... [`docs/apriltag.md`](docs/apriltag.md)). `false` = none |
 | `gripper_yaw` | `1.5708` | gripper rotation about the tool axis |
 | `wrist_camera_update_rate` | `30` | wrist camera rate [Hz] |
 | `arm_xacro` / `arm_root_link` | UR5 + RH-P12-RN + D435i / `robot_mount` | arm to mount and its root link ([below](#boat-with-an-arm)) |
@@ -165,6 +173,8 @@ All stamps are sim time (`/clock`); use `ros2 topic hz --use-sim-time ...`.
 | `/sim/reset` | `std_srvs/Trigger` | service | new episode: drone off, arm to the start pose, gripper open, drone at the next (seeded) target point; JSON answer |
 | `/sim/drone_kill` | `std_srvs/Trigger` | service | drone motors off (after a grasp) |
 | `/sim/boat_ground_truth` | `nav_msgs/Odometry` | sim -> | `ground_truth:=true` only: `wamv/base_link` world pose, body-frame velocity, every physics step (240 Hz) |
+| `/drone/camera/image_raw`, `/drone/camera/camera_info` | `sensor_msgs/Image`, `CameraInfo` | sim -> | drone camera (`drone_motion:=follow` or `drone_camera:=true`): 640 x 480, 100 deg, 30 Hz, forward-down ([`docs/tag_follow.md`](docs/tag_follow.md)) |
+| `/drone/follow/status` | `std_msgs/String` | sim -> | tag follow node, every camera frame (JSON: detection, tag pose, filter state, follow state, setpoint) |
 
 ```bash
 ros2 topic pub --once /joint_command sensor_msgs/msg/JointState \
@@ -209,12 +219,12 @@ ros2 launch ocean_sim2sim_gazebo empty_ocean.launch.py world:=nbpark        # a 
 
 Arguments: `world`, `urdf`, `name` (`wamv`), `model` (`wam-v`), `sim_mode` (`full` | `sim` | `bridge`),
 `bridge_competition_topics` (`True`), `competition_mode` (`False`), `headless`, `paused`, `extra_gz_args`,
-`wave_gain`, `wave_period`. No controllers, interface or drone.
+`wave_gain`, `wave_period`, `wave_direction`, `wind_speed`, `wind_direction`, `wind_gust`. No controllers, interface or drone.
 
 `empty_ocean` uses DART with the **Bullet** collision detector: with self-collision on, ODE ran at RTF ~0.4, Bullet at
 1.0 (detector comparison: [`docs/drone_px4.md`](docs/drone_px4.md) 8). VRX worlds such as `nbpark` keep ODE, so expect a
 slower simulation there. Waves and wind are set in `ocean_sim2sim_gazebo/worlds/empty_ocean.sdf`
-(`vrx::PublisherPlugin` `gain` / `period` / `direction` / `steepness`, and `vrx::USVWind`), or with `wave_gain` / `wave_period`.
+(`vrx::PublisherPlugin` `gain` / `period` / `direction` / `steepness`, and `vrx::USVWind`), or with the `wave_*` / `wind_*` arguments.
 
 ## Tools
 
@@ -232,6 +242,8 @@ Run with the main launch up (except `regression.py`, which starts its own). Repo
 | `ros2 run ocean_sim2sim_drone rc_watch.py [--port DEV]` | transmitter serial values and mapped sticks (no sim) | [`docs/teleop.md`](docs/teleop.md) |
 | `ros2 run ocean_sim2sim_recording record_run.py <name> --arm fixed\|scripted [--duration 900] [--wave-gain G] [--wave-direction-deg D]` | boat motion recording run for the ship motion predictor (own headless sim, mcap bag, meta.json, 100 Hz table) | [`docs/recording.md`](docs/recording.md) |
 | `ros2 run ocean_sim2sim_recording e2_sign_check.py` | frames and signs in calm water (gravity, bow up) | [`docs/recording.md`](docs/recording.md) |
+| `ros2 run ocean_sim2sim_follow follow_eval.py run <name> [--drone-motion static\|hover\|follow] [--follow-mode hold\|sweep] [--wind-speed S --wind-direction-deg D --wind-gust G] [--wave-gain G]` | boat drift, drone tilt / hover error, drone position relative to the robot base (reach box), tag detection (own headless sim); `table DIRS` compares runs | [`docs/tag_follow.md`](docs/tag_follow.md) |
+| `ros2 run ocean_sim2sim_follow check_follow.py` | offline checks of the follow chain (camera frames, synthetic tag detection, filter, follow logic; no sim) | [`docs/tag_follow.md`](docs/tag_follow.md) |
 
 ### Policy inference
 
@@ -287,6 +299,7 @@ Without the devices: `ros2 run ocean_sim2sim_teleop check_xr_teleop.py` (scripte
 | `ocean_sim2sim_gz_plugins` | Gazebo systems `ContactMonitor` (per-link contact forces of the arm for the protective stop, [`docs/interface.md`](docs/interface.md) 8) and `GroundTruthPublisher` (pose and body-frame velocity of one link every physics step) |
 | `ocean_sim2sim_policy` | openpi policy client (port of the Isaac Sim client: observation pairing, action chunks at 60 Hz, safety limits), fake server, offline test |
 | `ocean_sim2sim_recording` | boat motion recordings for the ship motion predictor: `record_run.py` (one run in one command), `arm_motion_node.py` (fixed / scripted capture-like arm motion), `bag_to_table.py` (exact 100 Hz table), `e2_sign_check.py` |
+| `ocean_sim2sim_follow` | drone follows the boat by the deck AprilTag (sim only): drone camera (`camera.py`), boat Kalman filter (`tagfilter.py`), follow logic (`follow.py`), `tag_follow_node.py` (pupil-apriltags -> PX4 setpoints), `follow_eval.py`, `check_follow.py` |
 | `ocean_sim2sim_teleop` | PICO VR arm teleop node (port of the Isaac Sim `xr_teleop_node`: One Euro filter, differential IK from `/robot_description`, controller buttons), episode recorder `record_toggle.py`, `plot_bag_imu.py`, headset-less test |
 
 ### Boat with an arm

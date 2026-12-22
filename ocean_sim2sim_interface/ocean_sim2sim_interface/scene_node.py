@@ -22,6 +22,17 @@
       6. hold off (gripper goal = open)
     Response message = JSON (seed, target, offsets, positions, sim seconds per phase, wall time).
     On failure success False and the hold stays on (commands ignored) until a reset succeeds.
+  - PX4 approach (drone_mode px4, approach_tol > 0): after the air start the drone may no longer be at the hover point
+    relative to the boat (wind: the boat drifts 1 - 2 m during the 15 - 20 s air start). Already within approach_tol:
+    nothing happens. Else the scene flies it there with the bridge reference mode follow and its own setpoints
+    (/drone/px4/setpoint, 10 Hz sim): the hover point of the boat NOW (linear fit of the robot base over base_average s
+    evaluated at the last sample: drift without the lag of a mean, waves averaged) + the boat drift velocity as
+    feedforward + heading, until the drone stays within approach_tol for 0.5 s (ground truth, scene placement like
+    the spawn; not part of what is evaluated), at most approach_timeout s.
+  - drone_motion follow (PX4, ocean_sim2sim_follow tag_follow_node): after the approach the scene sends the tag follow
+    command (/drone/follow/cmd: mode follow_mode hold | sweep, offset of the hover point in the tag plate frame from
+    robot_description, z = world hover height) and the bridge reference mode follow. tag_observe true (drone camera
+    without follow): the follow node only watches the tag (mode observe). Mode off at every reset start.
   - drone_mode none: no drone at all (boat motion recordings, ocean_sim2sim_recording). The scene is ready once the
     boat has settled; /sim/reset only does steps 1, 3 and 6 (arm to init_pose, gripper open); /sim/drone_kill answers
     success False.
@@ -99,6 +110,10 @@ def mat_mul(A, B):
     return [[sum(A[i][k] * B[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
 
 
+def _wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
 def fixed_chain(urdf_xml, parent, child):
     """Transform parent -> child through fixed joints of a URDF: (R, t)."""
     root = ET.fromstring(urdf_xml)
@@ -170,8 +185,16 @@ class SceneNode(Node):
         self.px4_release_timeout = float(p('px4_release_timeout', 20.0).value)
         self.settle_time = float(p('settle_time', 5.0).value)
         self.drone_motion = str(p('drone_motion', 'static').value)
-        if self.drone_motion not in ('static', 'hover', 'rc'):
-            raise RuntimeError(f'drone_motion must be static, hover or rc (transmitter, static reference): {self.drone_motion}')
+        if self.drone_motion not in ('static', 'hover', 'rc', 'follow'):
+            raise RuntimeError(f'drone_motion must be static, hover, rc (transmitter, static reference) or follow (tag '
+                               f'follow): {self.drone_motion}')
+        self.follow_mode = str(p('follow_mode', 'hold').value)
+        if self.follow_mode not in ('hold', 'sweep'):
+            raise RuntimeError(f'follow_mode must be hold or sweep: {self.follow_mode}')
+        self.tag_observe = bool(p('tag_observe', False).value)
+        self.tag_link = str(p('tag_link', 'apriltag_frame').value)
+        self.approach_tol = float(p('approach_tol', 0.05).value)
+        self.approach_timeout = float(p('approach_timeout', 30.0).value)
         self.hover_preset = str(p('hover_preset', 'mid').value)
         self.px4_state = None
         seed = int(p('seed', -1).value)
@@ -184,6 +207,7 @@ class SceneNode(Node):
         self.cb = ReentrantCallbackGroup()
         self.base_hist = deque(maxlen=5000)   # (sim t, robot base position, base yaw) from the boat odometry
         self.base_offset = None        # (R, t) boat_link -> robot base
+        self.tag_offset = None         # (R, t) boat_link -> tag plate frame (None: no tag in robot_description)
         self.attached = None           # from /drone/state
         self.spawned = False
         self.start_time = None
@@ -211,6 +235,8 @@ class SceneNode(Node):
             self.px4_cli = {n: self.create_client(Trigger, f'/drone/px4/{n}', callback_group=self.cb)
                             for n in ('restart', 'arm', 'kill')}
             self.pub_ref = self.create_publisher(String, '/drone/px4/reference_cmd', 10)
+            self.pub_follow = self.create_publisher(String, '/drone/follow/cmd', 10)
+            self.pub_sp = self.create_publisher(String, '/drone/px4/setpoint', 10)
         self.create_service(Trigger, '/sim/reset', self._on_reset, callback_group=self.cb)
         self.get_logger().info(f'seed {self.seed}, {len(self.targets)} drone targets'
                                + ('' if self.use_targets else ' (not used: drone_pos_base)')
@@ -226,6 +252,13 @@ class SceneNode(Node):
     # ---------------------------------------------------------------- inputs
     def _on_description(self, msg):
         self.base_offset = fixed_chain(msg.data, self.boat_link, self.base_link)
+        try:
+            self.tag_offset = fixed_chain(msg.data, self.boat_link, self.tag_link)
+        except RuntimeError:
+            self.tag_offset = None
+        if self.drone_motion == 'follow' and self.tag_offset is None:
+            self.get_logger().error(f'drone_motion follow: no {self.tag_link} below {self.boat_link} in '
+                                    'robot_description (xacro apriltag:=true)')
 
     def _on_boat_odometry(self, msg):
         if self.base_offset is None:
@@ -307,8 +340,10 @@ class SceneNode(Node):
             raise RuntimeError(f'/drone/px4/{name} failed: {res.message[:300]}')
         return json.loads(res.message) if res.message.startswith('{') else res.message
 
-    def _px4_reference(self, mode, p0, preset=None, seed=None, ready=True):
+    def _px4_reference(self, mode, p0, preset=None, seed=None, ready=True, yaw=None):
         cmd = {'mode': mode, 'p0': [float(v) for v in p0], 'ready': bool(ready)}
+        if yaw is not None:
+            cmd['yaw'] = float(yaw)
         if preset is not None:
             cmd['preset'] = preset
         if seed is not None:
@@ -316,7 +351,66 @@ class SceneNode(Node):
         self.pub_ref.publish(String(data=json.dumps(cmd)))
         return cmd
 
-    def _px4_start(self, pos, motion_seed, phases):
+    def _follow_cmd(self, cmd):
+        if self.drone_mode == 'px4':
+            self.pub_follow.publish(String(data=json.dumps(cmd)))
+        return cmd
+
+    def follow_offset(self, pos_base):
+        """Hover point pos_base (level robot base frame) in the level tag plate frame: (offset [dx, dy], yaw offset =
+        drone heading - tag heading), from the fixed chains boat -> robot base and boat -> tag."""
+        (R_b, t_b), (R_t, t_t) = self.base_offset, self.tag_offset
+        psi_b, psi_t = math.atan2(R_b[1][0], R_b[0][0]), math.atan2(R_t[1][0], R_t[0][0])
+        cb, sb = math.cos(psi_b), math.sin(psi_b)
+        h = [t_b[0] + cb * pos_base[0] - sb * pos_base[1], t_b[1] + sb * pos_base[0] + cb * pos_base[1]]
+        d = [h[0] - t_t[0], h[1] - t_t[1]]
+        ct, st = math.cos(psi_t), math.sin(psi_t)
+        return [ct * d[0] + st * d[1], -st * d[0] + ct * d[1]], psi_b - psi_t
+
+    def _hover_point_now(self, pos_base):
+        """Hover point of the boat now (fit_base), its velocity (boat drift + yaw rate) and heading."""
+        (base, yaw), (vx, vy, r) = self.fit_base(rates=True)
+        c, s = math.cos(yaw), math.sin(yaw)
+        ox, oy = c * pos_base[0] - s * pos_base[1], s * pos_base[0] + c * pos_base[1]
+        return [base[0] + ox, base[1] + oy, base[2] + pos_base[2]], [vx - r * oy, vy + r * ox, 0.0], yaw
+
+    def _approach(self, pos_base, p, yaw):
+        """Fly the drone to the hover point of the boat now (scene setpoints with the drift as feedforward) until it
+        stays within approach_tol for 0.5 s. Returns (target, yaw, info)."""
+        t0 = self.now()
+        q, v, qyaw = self._hover_point_now(pos_base)
+        tp = (self.px4_state or {}).get('true_position')
+        err = None if tp is None else math.dist(tp, q)
+        info = {'start_error': None if err is None else round(err, 4), 'drift': [round(a, 4) for a in v[:2]]}
+        if err is not None and err < self.approach_tol and abs(_wrap(qyaw - yaw)) < math.radians(2.0):
+            info.update(needed=False, error=round(err, 4), sim_s=0.0)
+            return p, yaw, info
+        q[2] = p[2]                                     # height: as placed (world, not followed)
+        self._px4_reference('follow', p, ready=False, yaw=yaw)
+        t_in = None
+        while True:
+            q, v, qyaw = self._hover_point_now(pos_base)
+            q[2] = p[2]
+            now = self.now()
+            self.pub_sp.publish(String(data=json.dumps({'t': now, 'p': q, 'v': v, 'yaw': qyaw})))
+            tp = (self.px4_state or {}).get('true_position')
+            err = None if tp is None else math.dist(tp, q)
+            if err is not None and err < self.approach_tol:
+                t_in = now if t_in is None else t_in
+                if now - t_in >= 0.5:
+                    break
+            else:
+                t_in = None
+            if now - t0 > self.approach_timeout:
+                self.get_logger().warn(f'approach: drone still {err} m from the hover point after '
+                                       f'{self.approach_timeout:g} s (going on)')
+                info['timeout'] = True
+                break
+            self.wait_sim(0.1)
+        info.update(needed=True, error=None if err is None else round(err, 4), sim_s=round(self.now() - t0, 2))
+        return q, qyaw, info
+
+    def _px4_start(self, pos, motion_seed, phases, pos_base=None, yaw=None):
         """Air start of the anchored drone at pos (world). Returns info for the response."""
         t = self.now()
         r = self._px4_call('restart')
@@ -339,12 +433,26 @@ class SceneNode(Node):
         phases['settle'], t = self.now() - t, self.now()
         st = self.px4_state or {}
         err = [round(a - b, 4) for a, b in zip(st.get('true_position', p), p)]
+        approach = None
+        if pos_base is not None and self.approach_tol > 0:
+            p, yaw, approach = self._approach(pos_base, p, yaw)
+            phases['approach'], t = self.now() - t, self.now()
+        follow = None
         if self.drone_motion == 'hover':
             ref = self._px4_reference('hover', p, self.hover_preset, motion_seed)
+        elif self.drone_motion == 'follow':
+            ref = self._px4_reference('follow', p, yaw=yaw)
+            off, yaw_off = self.follow_offset(pos_base)
+            follow = self._follow_cmd({'mode': self.follow_mode, 'offset_tag': [round(v, 5) for v in off],
+                                       'yaw_offset': round(yaw_off, 6), 'z': float(p[2]),
+                                       'p_start': [float(v) for v in p], 'yaw_start': float(yaw)})
         else:
             ref = self._px4_reference('static', p)
+        if self.drone_motion != 'follow' and self.tag_observe:
+            follow = self._follow_cmd({'mode': 'observe'})
         return {'px4_run_dir': os.path.basename(r.get('run_dir', '')) if isinstance(r, dict) else None,
-                'release_thrust_n': round(thrust, 3), 'settle_error': err, 'drone_ref': ref}
+                'release_thrust_n': round(thrust, 3), 'settle_error': err, 'approach': approach, 'drone_ref': ref,
+                'follow': follow}
 
     # ---------------------------------------------------------------- scene
     def mean_base(self):
@@ -355,9 +463,37 @@ class SceneNode(Node):
         yaw = math.atan2(sum(math.sin(h[2]) for h in win), sum(math.cos(h[2]) for h in win))
         return base, yaw
 
-    def drone_world_pose(self, pos_base):
-        """World pose for a drone position given in the (level, averaged) robot base frame."""
-        base, yaw = self.mean_base()
+    def fit_base(self, rates=False):
+        """Robot base position and yaw NOW: linear fit over the last base_average seconds evaluated at the last sample
+        (x, y, yaw: drift without the lag of a mean; z: mean). rates: also (vx, vy, yaw rate) = the fitted slopes."""
+        t_end = self.base_hist[-1][0]
+        win = [h for h in self.base_hist if h[0] >= t_end - self.base_average]
+        if len(win) < 3:
+            return (self.mean_base(), (0.0, 0.0, 0.0)) if rates else self.mean_base()
+        ts = [h[0] - t_end for h in win]
+        mt = sum(ts) / len(ts)
+        stt = sum((a - mt) ** 2 for a in ts) or 1e-9
+        yaws, prev = [], None
+        for h in win:                                   # unwrap
+            y = h[2] if prev is None else prev + _wrap(h[2] - prev)
+            yaws.append(y)
+            prev = y
+
+        def slope(vals):
+            mv = sum(vals) / len(vals)
+            return sum((a - mt) * (v - mv) for a, v in zip(ts, vals)) / stt
+
+        def at_end(vals):
+            return sum(vals) / len(vals) - slope(vals) * mt
+        xs, ys = [h[1][0] for h in win], [h[1][1] for h in win]
+        base = [at_end(xs), at_end(ys), sum(h[1][2] for h in win) / len(win)]
+        if rates:
+            return (base, _wrap(at_end(yaws))), (slope(xs), slope(ys), slope(yaws))
+        return base, _wrap(at_end(yaws))
+
+    def drone_world_pose(self, pos_base, fit=False):
+        """World pose for a drone position given in the (level, averaged) robot base frame (fit: base now, fit_base)."""
+        base, yaw = self.fit_base() if fit else self.mean_base()
         c, s = math.cos(yaw), math.sin(yaw)
         x, y, z = pos_base
         return [base[0] + c * x - s * y, base[1] + s * x + c * y, base[2] + z], yaw, base
@@ -403,7 +539,7 @@ class SceneNode(Node):
             self.wait_sim(2.0, until=lambda: self.attached is True)
             if self.drone_mode == 'px4':
                 ph = {}
-                px4 = self._px4_start(pos, self.seed + 1_000_000, ph)
+                px4 = self._px4_start(pos, self.seed + 1_000_000, ph, self.drone_pos_base, yaw)
                 self.get_logger().info(f'PX4 drone flying: {px4}, phases {ph}')
             self._odom_origin()
             self.spawned = True           # only now: /sim/reset and /sim/drone_kill are accepted
@@ -495,6 +631,8 @@ class SceneNode(Node):
         try:
             was_stopped = self.protective_stop     # read before the hold: the hold releases the protective stop
             self._hold(True)
+            if self.drone_motion == 'follow' or self.tag_observe:
+                self._follow_cmd({'mode': 'off'})     # tag follow stops (and forgets the boat) before the drone goes
             # 2. remove the drone (and anchor). Detach FIRST and wait until Gazebo has done it: removing the
             #    drone while its DetachableJoint still holds it crashed Gazebo (DART WeldJointConstraint on a
             #    deleted body, segfault).
@@ -541,7 +679,7 @@ class SceneNode(Node):
                 phases['spawn_drone'], t = self.now() - t, self.now()
             if self.drone_mode == 'px4':
                 # hover sine seed: reset seed + 1,000,000 (Isaac Sim sim_reset)
-                px4 = self._px4_start(pos, self.seed + k + 1_000_000, phases)
+                px4 = self._px4_start(pos, self.seed + k + 1_000_000, phases, pos_base, yaw)
                 t = self.now()
             # 6. commands again
             self._hold(False)

@@ -50,7 +50,13 @@ python3 src/gazebo_ocean_sim2sim/ocean_sim2sim_drone/scripts/drone_cmd.py status
 3. `/drone/px4/restart`: PX4 새로 시작 (lockstep 연결 약 2 s) + EKF 대기 5 s (Isaac 과 같음)
 4. `/drone/px4/arm`: PX4 원점을 실제 위치에 맞추고 Offboard·arm (약 2 s)
 5. 목표를 10 cm 위로 → PX4 이륙 램프로 추력이 오름 → **총추력 = 무게 (7.85 N) 인 순간 앵커를 놓고** 목표를 원래 위치로
-6. 안정 5 s (Isaac 과 같음) → 드론 움직임 시작 (hover mid, seed = 리셋 seed + 1,000,000, Isaac 과 같음)
+6. 안정 5 s (Isaac 과 같음)
+7. **접근 (2026-12-23, Gazebo 만)**: 바람이 있으면 공중 시작 15 ~ 20 s 동안 보트가 1 ~ 2 m 떠밀려 드론이 hover 점에서 벗어난다.
+   드론이 지금 보트 기준 hover 점에서 `approach_tol` (0.05 m) 보다 멀면, scene 이 bridge 의 reference mode follow 로 직접 데려간다:
+   `/drone/px4/setpoint` 10 Hz, 목표 = 지금 보트의 hover 점 (로봇 base 를 `base_average` 5 s 동안 직선 맞춤해 마지막 시점 값) +
+   보트 떠밀림 속도 앞먹임 + 방향. 0.5 s 동안 안에 머물면 끝, 최대 `approach_timeout` 30 s. 바람이 없으면 아무것도 하지 않는다
+   (평가 대상이 아닌 장면 배치. 실제 위치를 쓰는 것은 처음 배치와 같음). 리셋 답 JSON 의 `approach` 에 시작·끝 오차와 시간이 남는다
+8. 드론 움직임 시작 (hover mid, seed = 리셋 seed + 1,000,000, Isaac 과 같음; follow 면 태그 추종, [`tag_follow.md`](tag_follow.md))
 
 | 항목 | Gazebo | Isaac Sim |
 |---|---|---|
@@ -157,3 +163,39 @@ frame `odom` = 에피소드 시작 (리셋이 끝난 순간) 의 로봇 base 자
 - **ode**: 자기 충돌을 켜면 RTF 0.4 (처음 비교, 2026-11-02)
 - 파도 (gain 0.3) 의 스크립트 데모 접근 실패 (오차 52~54 mm) 는 검출기와 무관 (bullet·fcl 같음, 스크립트 제어기 한계)
 - Bullet 의 드론 기울기·접촉 중 RTF 저하는 gap 으로 기록 (원인: 위 8 장)
+
+## 9. 바람과 PX4 (2026-12-23, Gazebo 만)
+
+### 드론에 부는 바람
+
+launch 인자 `wind_speed`, `wind_direction`, `wind_gust` ([`waves.md`](waves.md) 6 장) 는 보트 (`vrx::USVWind`) 와 드론에 같이 분다.
+bridge 가 VRX 바람 토픽 `/vrx/debug/wind/speed` (돌풍 포함), `/vrx/debug/wind/direction` 을 받아 추력 모델의 공기저항에 넣는다:
+`F = R · (−D · Rᵀ (v − w))`, D = (0.5, 0.3, 0) 몸체 축 (Pegasus 값 그대로). 바람이 없으면 (토픽 값 0) 예전과 같다 (Isaac Sim 에는 바람 없음).
+bridge 파라미터 `wind:=false` = 드론에 바람 끔. 상태 JSON `wind` = 지금 드론이 받는 바람 (world x, y).
+
+- 기울기 (측정): 5 m/s 옆바람 (몸체 y, D 0.3) 돌풍 1 m/s → 평균 10.3 ~ 10.7°, 최대 14.7 ~ 14.9°. 예상 atan(0.3·5 / (0.8·9.81)) = 11°
+- 이 공기저항 계수는 Pegasus 의 선형 값이다. 5 m/s 보다 센 바람에서는 맞는지 모른다 (실제 드론은 속도 제곱에 가까움)
+
+### PX4 hover thrust (`drone_px4.yaml` `hover_thrust: model`)
+
+바람 5 m/s 에서 드론이 목표점보다 **바람 아래쪽으로 평균 0.6 m** 에 머물렀다 (적분이 쌓이지 않음).
+PX4 로그 (`vehicle_local_position_setpoint`) 를 보니 속도 목표가 −0.5 ~ −0.75 m/s 로 계속 남아 있었다.
+원인은 PX4 위치 제어기의 anti-windup 이다. 수평 가속도 목표를 "추력 × g / `MPC_THR_HOVER`" 와 비교한다.
+그런데 `MPC_THR_HOVER` 가 PX4 기본값 0.5 이고 이 드론의 실제 hover 추력은 0.379 다 (ω = √(m g / 4k) = 479 rad/s → u = (ω − 100) / 1000).
+그래서 제어기가 수평 추력이 실제보다 작게 나온다고 계산한다. 이를 포화로 보고 적분을 멈춘다.
+(hover thrust 추정기 `MPC_USE_HTE` 는 켜져 있지만 수직 축만 고친다.)
+
+- 고침: 기체 값 (회전 반경·관성처럼) 으로 `MPC_THR_HOVER` = 0.379 를 PX4 에 넣는다 (`px4_link.hover_throttle`, isaac_flight.yaml 의 질량·추력 상수·모터 매핑에서 계산)
+- 결과 (5 m/s, 돌풍 1, 120 s, 정지 hover): 평균 오차 0.60 m → **0.12 m** (남은 것은 돌풍 2 s 주기 흔들림, 120 s 동안 쌓이는 오차 없음)
+- 바람이 없을 때는 차이가 없다 (수직은 z 적분이 맞춤; `regression.py --quick` 결과 같음)
+- `hover_thrust: px4` = 예전 (PX4 기본 0.5, Isaac Sim 과 같음). Isaac 에는 바람이 없어 이 문제가 드러나지 않았다
+
+### 태그 추종용 인터페이스 (bridge)
+
+| 이름 | 종류 | 내용 |
+|---|---|---|
+| `/drone/px4/estimate` | `geometry_msgs/PoseStamped` (pub) | PX4 추정 자세 (LOCAL_POSITION_NED + ATTITUDE, ENU) 를 새 값이 올 때마다. 컴패니언 컴퓨터가 받는 것과 같음 |
+| `/drone/px4/setpoint` | `std_msgs/String` JSON `{t, p, v, yaw}` (sub) | reference mode `follow` 에서만: 위치 p + 속도 앞먹임 v (+ 나이만큼 외삽, 최대 `follow_extrapolate` 0.3 s) + 방향. `follow_timeout` 0.5 s 동안 안 오면 마지막 목표에서 멈춤 |
+| `/drone/px4/reference_cmd` | `"mode": "follow"`, `"yaw": rad` 추가 | follow = setpoint 를 따름 (처음 setpoint 전에는 p0). yaw = 방향 목표 (보트 방향 맞춤) |
+
+PX4 Offboard 는 위치 + 속도 앞먹임 (`POS_VEL_YAW_MASK`) 으로 보낸다. EKF2 는 계속 world 기준 (모션캡처) 이고, 태그는 바깥 고리 (목표) 에만 쓴다.

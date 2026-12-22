@@ -7,7 +7,8 @@
 #
 #   PX4Commander: listens on the PX4 SITL offboard API link (PX4 -> UDP 14540 + instance), same MAVLink as a real drone
 #     - position target = Offboard SET_POSITION_TARGET_LOCAL_NED (position + yaw), sent continuously at setpoint_hz in
-#       sim time (PX4 keeps Offboard only above 2 Hz)
+#       sim time (PX4 keeps Offboard only above 2 Hz). goto(..., vel=v) adds a velocity feedforward (tag follow, mode
+#       "follow"); without vel the message is the Isaac Sim one (position + yaw only)
 #     - fly_to(target): setpoint first -> request Offboard -> request arm (re-requested every retry_sec until done)
 #     - goto(target, yaw) = new target, hold() = current estimate as target, land() = AUTO.LAND,
 #       kill() = forced disarm in the air (MAV_CMD_COMPONENT_ARM_DISARM, param2 21196 -> motors stop at once)
@@ -22,7 +23,8 @@
 #     PX4 restart). Move commands are refused until the scene is ready (status "ready"); kill is always accepted.
 #
 #   Reference: target position / velocity / acceleration / jerk (world). static: p0. hover: p0 + per-axis sum of sines
-#     (amplitude sum = preset amplitude). freeze(t): stop at the target of that time. reseed(seed, p0): new frequencies
+#     (amplitude sum = preset amplitude). follow: p0 until the tag follow node sends setpoints (the bridge applies them,
+#     ocean_sim2sim_follow). freeze(t): stop at the target of that time. reseed(seed, p0): new frequencies
 #     and phases, unfreeze.
 #
 #   RC handover (Isaac Sim drone_cmd.py, docs/drone_teleop.md): set_sticks() then handover() -> PX4 manual mode (POSCTL),
@@ -55,9 +57,10 @@ def _load_mavlink():
 MAIN_MODE = {1: "MANUAL", 2: "ALTCTL", 3: "POSCTL", 4: "AUTO", 5: "ACRO", 6: "OFFBOARD", 7: "STABILIZED", 8: "RATTITUDE"}
 AUTO_SUB = {1: "READY", 2: "TAKEOFF", 3: "LOITER", 4: "MISSION", 5: "RTL", 6: "LAND", 8: "FOLLOW", 9: "PRECLAND"}
 POS_YAW_MASK = 0b0000_1001_1111_1000     # use position + yaw only (ignore velocity, acceleration, yaw rate)
+POS_VEL_YAW_MASK = 0b0000_1001_1100_0000  # position + velocity (feedforward) + yaw (ignore acceleration, yaw rate)
 KILL_MAGIC = 21196
 
-MODES = ("static", "hover")
+MODES = ("static", "hover", "follow")
 HOVER_KEYS = ("amplitude", "freq_range", "n_sines")
 
 
@@ -123,11 +126,14 @@ class PX4Commander:
         self.sp_period, self.retry = 1.0 / float(setpoint_hz), float(retry_sec)
         self.sys = int(target_system)
         self.target, self.yaw = None, 0.0
+        self.vel = None             # velocity feedforward (world ENU) sent with the target, None = position + yaw only
         self.want_offboard, self.want_armed = False, False
         self.want_manual = False    # handed over to the transmitter (PX4 POSCTL + MANUAL_CONTROL)
         self.sticks = None          # (pitch, roll, throttle, yaw) -1 ~ 1, centre 0. None = MANUAL_CONTROL never sent
         self.armed, self.mode, self.landed = False, None, None
         self.estimate_enu, self.estimate_yaw = None, None
+        self.estimate_rp = None     # PX4 roll, pitch [rad] (ATTITUDE, NED / FRD); estimate_R() = body FLU -> world ENU
+        self.n_estimate = 0         # count of LOCAL_POSITION_NED + ATTITUDE messages (new estimate -> publish)
         self.param_values = {}      # values received as PARAM_VALUE {name: float}
         self.param_wanted = {}      # values requested with set_params (re-sent until confirmed)
         self.messages = []          # (t, severity, text) PX4 STATUSTEXT
@@ -140,7 +146,9 @@ class PX4Commander:
         self.connected, self._streams_sent = False, False
         self.armed, self.mode, self.landed = False, None, None
         self.estimate_enu, self.estimate_yaw = None, None
+        self.estimate_rp = None
         self.target, self.want_offboard, self.want_armed = None, False, False
+        self.vel = None
         self.want_manual, self.sticks = False, None
         self.external = False
         self.param_values, self.param_wanted = {}, {}
@@ -216,8 +224,11 @@ class PX4Commander:
                 self.mode = mode_name(m.custom_mode)
             elif k == "LOCAL_POSITION_NED":
                 self.estimate_enu = self.ned_to_enu([m.x, m.y, m.z])
+                self.n_estimate += 1
             elif k == "ATTITUDE":
                 self.estimate_yaw = math.pi / 2 - m.yaw
+                self.estimate_rp = (float(m.roll), float(m.pitch))
+                self.n_estimate += 1
             elif k == "EXTENDED_SYS_STATE":
                 self.landed = {0: "undefined", 1: "on_ground", 2: "in_air", 3: "takeoff", 4: "landing"}.get(m.landed_state)
             elif k == "PARAM_VALUE":
@@ -240,8 +251,28 @@ class PX4Commander:
 
     def _send_setpoint(self):
         n = self.enu_to_ned(self.target)
-        self.conn.mav.set_position_target_local_ned_send(int(self.t * 1000), self.sys, 1, M.MAV_FRAME_LOCAL_NED, POS_YAW_MASK,
-                                                         n[0], n[1], n[2], 0, 0, 0, 0, 0, 0, math.pi / 2 - self.yaw, 0)
+        if self.vel is None:
+            mask, v = POS_YAW_MASK, (0, 0, 0)
+        else:
+            mask, v = POS_VEL_YAW_MASK, (float(self.vel[1]), float(self.vel[0]), -float(self.vel[2]))   # ENU -> NED
+        self.conn.mav.set_position_target_local_ned_send(int(self.t * 1000), self.sys, 1, M.MAV_FRAME_LOCAL_NED, mask,
+                                                         n[0], n[1], n[2], v[0], v[1], v[2], 0, 0, 0,
+                                                         math.pi / 2 - self.yaw, 0)
+
+    def estimate_R(self):
+        """PX4 attitude estimate as a rotation body FLU -> world ENU (None before the first ATTITUDE)."""
+        if self.estimate_rp is None or self.estimate_yaw is None:
+            return None
+        roll, pitch = self.estimate_rp
+        yaw_ned = math.pi / 2 - self.estimate_yaw
+        cr, sr, cp, sp, cy, sy = (math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch), math.cos(yaw_ned),
+                                  math.sin(yaw_ned))
+        R_ned_frd = np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                              [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+                              [-sp, cp * sr, cp * cr]])
+        T = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])     # NED <-> ENU (own inverse)
+        F = np.diag([1.0, -1.0, -1.0])                                          # FRD <-> FLU
+        return T @ R_ned_frd @ F
 
     def _send_manual(self):
         # PX4 MANUAL_CONTROL: x = pitch (forward +), y = roll (right +), r = yaw (right +) -1000 ~ 1000, z = throttle 0 ~ 1000 (centre 500)
@@ -281,8 +312,10 @@ class PX4Commander:
         names = self.param_wanted if names is None else names
         return all(self._param_ok(n) for n in names)
 
-    def goto(self, target_enu, yaw_enu=None):
+    def goto(self, target_enu, yaw_enu=None, vel=None):
+        """New position target (world ENU) [+ yaw]; vel = velocity feedforward (world ENU), None = position + yaw only."""
         self.target = np.asarray(target_enu, dtype=float)
+        self.vel = None if vel is None else np.asarray(vel, dtype=float)
         if yaw_enu is not None:
             self.yaw = float(yaw_enu)
 
@@ -418,7 +451,7 @@ class Reference:
         return True
 
     def _eval(self, t):
-        if self.mode == "static":
+        if self.mode in ("static", "follow"):
             return self.p0.copy(), np.zeros(3), np.zeros(3), np.zeros(3)
         w = 2 * math.pi * self.f
         arg = w * t + self.phi

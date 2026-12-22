@@ -1,0 +1,60 @@
+# Drone follows the boat by the AprilTag on the deck (sim only, docs/tag_follow.md).
+#   camera   : fixed camera on the drone (the launch adds it to the drone model, scene spawns it)
+#   tag      : the deck plate (ocean_sim2sim_description urdf/apriltag.xacro, docs/apriltag.md)
+#   detector : pupil-apriltags (AprilTag 3, Python venv)
+#   filter   : boat (tag) position / heading / velocity / yaw rate in the world, constant velocity Kalman filter
+#   follow   : target = tag + R(tag yaw) offset (from the scene: the episode hover point), z world-fixed, velocity
+#              feedforward; tag lost: filter prediction for predict_timeout, then world hold
+camera:
+  link: body                     # drone model link the sensor is put on (iris_075)
+  xyz: [0.12, 0.0, -0.03]        # [m] in that link (FLU): in front of and below the body (body x -0.107 .. 0.117, z -0.05 .. 0.035)
+  tilt_from_down_deg: 30.0       # optical axis angle from straight down, towards yaw_deg. The tag (on its post at the bow,
+                                 #   robot base (0.90, 0, 0.40)) is 19 - 55 deg ahead of straight down from the reach box
+                                 #   (0.35 - 0.6 m away, 100 - 200 px). A steeper line of sight passes the gripper of the
+                                 #   start pose. Nominal hover: tag at the image centre
+  yaw_deg: 0.0                   # direction of the tilt about body z: 0 = forwards, away from the arm. 180 (backwards,
+                                 #   tag behind the robot base) had the arm in the line of sight (docs/tag_follow.md 3)
+  width: 640
+  height: 480
+  hfov_deg: 100.0                # pinhole, fx = fy = (width / 2) / tan(hfov / 2), cx = width / 2, cy = height / 2.
+                                 #   vfov 84 deg: the tag stays in view with the drone pitched +-18 deg (5 m/s wind along
+                                 #   the boat; 90 deg lost it at -18, check_follow.py F2)
+  rate: 30.0                     # [Hz sim]
+  noise_std: 0.007               # gaussian pixel noise (0 .. 1 scale), 0 = none
+  near: 0.05                     # [m] clip
+  far: 30.0
+  image_topic: /drone/camera/image_raw
+  info_topic: /drone/camera/camera_info
+  frame_id: drone_camera_optical_frame
+
+tag:
+  family: tag36h11
+  id: 0
+  size: 0.20                     # [m] black square edge = detector tag size (apriltag.xacro apriltag_size)
+  max_hamming: 0                 # accepted bit errors
+  min_margin: 20.0               # detector decision margin below = rejected
+
+detector:
+  nthreads: 2
+  quad_decimate: 1.0             # 1.0 = full resolution (2.0 = quarter of the pixels for the quad search, not tested)
+  quad_sigma: 0.0
+  refine_edges: true
+  decode_sharpening: 0.25
+
+filter:
+  accel_std: 0.3                 # [m/s^2] boat horizontal acceleration (white-noise acceleration model)
+  yaw_accel_std: 0.05            # [rad/s^2]
+  pos_std: 0.01                  # [m] tag position measurement
+  yaw_std_deg: 1.0               # tag heading measurement
+  gate: 5.0                      # innovation Mahalanobis distance above this = outlier, not used
+
+follow:
+  n_init: 5                      # detections before following starts (until then: the hover point, world)
+  predict_timeout: 0.75          # [s sim] tag lost: keep following the filter prediction this long, then world hold
+  reinit_after: 2.0              # [s sim] lost longer than this: restart the filter at the next detection
+  slew_speed: 0.3                # [m/s] catch-up speed limit (on top of the feedforward) after a hold / at the start
+  rate: 30.0                     # [Hz sim] setpoint timer (also without images)
+  sweep:                         # mode sweep: constant speed back and forth along an axis around the hover point
+    axis: [0.0, 1.0]             # tag frame (x bow, y port)
+    amplitude: 0.15              # [m] +- around the hover point
+    speed: 0.10                  # [m/s]

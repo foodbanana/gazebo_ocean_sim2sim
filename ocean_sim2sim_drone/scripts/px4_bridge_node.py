@@ -30,13 +30,22 @@
 #       /drone/px4/target        geometry_msgs/PointStamped (frame world or empty): reference position p0. Starts the
 #                                reference if it is not running (mode / preset / seed from the parameters), else moves p0
 #                                (hover sine continues)
-#       /drone/px4/reference_cmd std_msgs/String JSON {"mode": "static"|"hover", "preset": "small"|"mid"|"big",
-#                                "seed": int, "p0": [x, y, z], "ready": bool} (all optional: parameters / current p0 /
+#       /drone/px4/reference_cmd std_msgs/String JSON {"mode": "static"|"hover"|"follow", "preset": "small"|"mid"|"big",
+#                                "seed": int, "p0": [x, y, z], "ready": bool, "yaw": rad (world ENU, optional: heading
+#                                target; absent = unchanged)} (all optional: parameters / current p0 /
 #                                true position / true). (Re)starts the reference: new sine frequencies / phases,
 #                                unfreeze, sine time 0 now. ready true: CLI move commands and the transmitter hand-over
 #                                accepted from now (status ready; false = scene still in the air start, e.g. lifting
 #                                off the anchor). Errors: log + state "reference_error"
 #       /drone/px4/state (pub)   std_msgs/String JSON at state_rate Hz sim
+#       /drone/px4/estimate (pub) geometry_msgs/PoseStamped (frame world, stamp = sim time of receipt): the PX4 pose
+#                                estimate (LOCAL_POSITION_NED + ATTITUDE) every time a new one came = what a companion
+#                                computer gets from PX4 (tag follow node: drone pose at the camera frame time)
+#       /drone/px4/setpoint (sub) std_msgs/String JSON {"t": sim s, "p": [x, y, z], "v": [vx, vy, vz], "yaw": rad
+#                                (world ENU)}: reference mode "follow" only (ocean_sim2sim_follow tag_follow_node). Each
+#                                exchange: target p + v (t_now - t) (extrapolated <= follow_extrapolate s), velocity
+#                                feedforward v, yaw. Before the first setpoint: p0. No setpoint for follow_timeout s sim:
+#                                hold the last target (velocity 0), state follow.timeout
 #       /vrx/debug/wind/speed, /vrx/debug/wind/direction (sub, std_msgs/Float32, VRX bridge of vrx::USVWind: speed
 #                                [m/s] incl. gusts, direction [deg] the wind blows to): parameter wind true -> the drone
 #                                drag acts on the air-relative velocity v - w (same wind and gusts as the boat). No
@@ -81,7 +90,7 @@ import rclpy
 import rclpy.clock
 import yaml
 from ament_index_python.packages import get_package_share_directory
-from geometry_msgs.msg import PointStamped
+from geometry_msgs.msg import PointStamped, PoseStamped
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException
 from rclpy.experimental import EventsExecutor
@@ -128,6 +137,8 @@ class PX4BridgeNode(Node):
         self.declare_parameter("rc_port", "")
         self.declare_parameter("wind", True)
         self.declare_parameter("hover_thrust", "")
+        self.declare_parameter("follow_timeout", 0.5)
+        self.declare_parameter("follow_extrapolate", 0.3)
         gp = lambda n: self.get_parameter(n).value  # noqa: E731
 
         with open(os.path.expanduser(gp("config")), encoding="utf-8") as f:
@@ -185,11 +196,17 @@ class PX4BridgeNode(Node):
         # wind (world) on the drag: vrx::USVWind speed (gusts included) and direction from the VRX debug topics
         self.wind_on = bool(gp("wind"))
         self.wind_speed, self.wind_dir_deg, self.wind = None, None, np.zeros(3)
+        # tag follow (reference mode follow): last setpoint from the follow node, hold after a timeout
+        self.follow_timeout = float(gp("follow_timeout"))
+        self.follow_extrapolate = float(gp("follow_extrapolate"))
+        self.follow_sp, self.follow_info = None, self._follow_info0()
+        self.n_estimate_pub = 0
 
         self.get_logger().info(f"PX4 airframe params from {gp('flight_config')}: {json.dumps(auto)}")
         self.get_logger().info(f"PX4 params (PX4_PARAM_*): {json.dumps(self.px4_params)}")
 
         self.pub_state = self.create_publisher(String, "/drone/px4/state", 10)
+        self.pub_estimate = self.create_publisher(PoseStamped, "/drone/px4/estimate", 50)
         cb_srv = ReentrantCallbackGroup()
         cb_sub = MutuallyExclusiveCallbackGroup()
         self.create_service(Trigger, "/drone/px4/restart", self._srv(self._restart), callback_group=cb_srv)
@@ -198,6 +215,7 @@ class PX4BridgeNode(Node):
         self.create_service(Trigger, "/drone/px4/status", self._srv(lambda: self.state()), callback_group=cb_srv)
         self.create_subscription(PointStamped, "/drone/px4/target", self._on_target, 10, callback_group=cb_sub)
         self.create_subscription(String, "/drone/px4/reference_cmd", self._on_reference_cmd, 10, callback_group=cb_sub)
+        self.create_subscription(String, "/drone/px4/setpoint", self._on_setpoint, 10, callback_group=cb_sub)
         if self.wind_on:
             self.create_subscription(Float32, "/vrx/debug/wind/speed", lambda m: self._on_wind(speed=m.data), 10,
                                      callback_group=cb_sub)
@@ -313,9 +331,13 @@ class PX4BridgeNode(Node):
                 self.thrust.reset()
             try:
                 if self.ref_active and self.cmd.target is not None and not self.cmd.external:
-                    self.cmd.goto(self.ref(t - self.t_ref0)[0])
+                    if self.ref.mode == "follow":
+                        self._follow_target(t)
+                    else:
+                        self.cmd.goto(self.ref(t - self.t_ref0)[0])
                 self._rc_update()
                 self.cmd.tick(t)
+                self._publish_estimate(t)
             except Exception as e:  # noqa: BLE001
                 self._fail(f"PX4 commander error at sim {t:.3f} s: {e}")
             if self.t_next_state is None or t + 1e-9 >= self.t_next_state:
@@ -323,6 +345,80 @@ class PX4BridgeNode(Node):
                 self.pub_state.publish(String(data=json.dumps(self.state())))
             self.wall_last_exchange = time.monotonic()
         return reply
+
+    # -- tag follow (reference mode follow) --
+    @staticmethod
+    def _follow_info0():
+        return {"setpoints": 0, "active": False, "timeouts": 0, "age": None, "held": None}
+
+    def _on_setpoint(self, msg):
+        try:
+            sp = json.loads(msg.data)
+            p, v, yaw, t_sp = (np.array(sp["p"], dtype=float), np.array(sp.get("v", [0, 0, 0]), dtype=float),
+                               float(sp["yaw"]), float(sp["t"]))
+            if p.shape != (3,) or v.shape != (3,) or not (np.isfinite(p).all() and np.isfinite(v).all()
+                                                          and math.isfinite(yaw) and math.isfinite(t_sp)):
+                raise ValueError("p, v: 3 finite numbers; yaw, t: finite")
+        except (ValueError, KeyError, TypeError) as e:
+            self.get_logger().error(f"/drone/px4/setpoint rejected: {e}: {msg.data[:200]}")
+            return
+        with self.lock:
+            self.follow_sp = (t_sp, p, v, yaw)
+            self.follow_info["setpoints"] += 1
+
+    def _follow_target(self, t):
+        """Reference mode follow, every exchange: the last setpoint extrapolated to now + velocity feedforward; p0 before
+        the first one; hold the last target after follow_timeout without setpoints (follow node gone or stuck)."""
+        fi, sp = self.follow_info, self.follow_sp
+        if sp is not None and sp[0] < self.t_ref0 - 1e-6:
+            sp = self.follow_sp = None                      # from before this reference (previous episode)
+        if sp is None:
+            if not fi["active"]:
+                self.cmd.goto(self.ref.p0)
+            return
+        t_sp, p, v, yaw = sp
+        age = t - t_sp
+        fi["age"] = round(age, 3)
+        if age > self.follow_timeout:
+            if fi["held"] is None:
+                fi["held"], fi["active"] = _r(self.cmd.target), False
+                fi["timeouts"] += 1
+                self.get_logger().warn(f"follow: no setpoint for {age:.2f} s sim -> hold {fi['held']}")
+            self.cmd.goto(self.cmd.target)                  # velocity feedforward off, same position and yaw
+            return
+        if fi["held"] is not None:
+            self.get_logger().info(f"follow: setpoints again after a hold at {fi['held']}")
+        fi["held"], fi["active"] = None, True
+        self.cmd.goto(p + v * min(max(age, 0.0), self.follow_extrapolate), yaw, vel=v)
+
+    def _publish_estimate(self, t):
+        """/drone/px4/estimate when PX4 sent a new position or attitude estimate (stamp = sim time now)."""
+        c = self.cmd
+        if c.n_estimate == self.n_estimate_pub or c.estimate_enu is None:
+            return
+        R = c.estimate_R()
+        if R is None:
+            return
+        self.n_estimate_pub = c.n_estimate
+        m = PoseStamped()
+        m.header.frame_id = "world"
+        sec = math.floor(t)
+        m.header.stamp.sec, m.header.stamp.nanosec = int(sec), int(round((t - sec) * 1e9)) % 1_000_000_000
+        m.pose.position.x, m.pose.position.y, m.pose.position.z = (float(x) for x in c.estimate_enu)
+        qw = math.sqrt(max(0.0, 1.0 + R[0, 0] + R[1, 1] + R[2, 2])) / 2.0
+        if qw > 1e-6:
+            qx, qy, qz = (R[2, 1] - R[1, 2]) / (4 * qw), (R[0, 2] - R[2, 0]) / (4 * qw), (R[1, 0] - R[0, 1]) / (4 * qw)
+        else:                                                # 180 deg: from the largest diagonal
+            i = int(np.argmax(np.diag(R)))
+            j, k = (i + 1) % 3, (i + 2) % 3
+            q = [0.0, 0.0, 0.0]
+            q[i] = math.sqrt(max(0.0, 1.0 + R[i, i] - R[j, j] - R[k, k])) / 2.0
+            q[j] = (R[j, i] + R[i, j]) / (4 * q[i])
+            q[k] = (R[k, i] + R[i, k]) / (4 * q[i])
+            qx, qy, qz = q
+            qw = (R[k, j] - R[j, k]) / (4 * q[i])
+        m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z, m.pose.orientation.w = qx, qy, qz, qw
+        self.pub_estimate.publish(m)
 
     def _on_wind(self, speed=None, direction=None):
         """VRX wind topics -> wind vector (world). Applied from the next exchange (topics at 50 Hz wall, gusts: 2 s)."""
@@ -397,6 +493,7 @@ class PX4BridgeNode(Node):
                                   "freeze": self.hover_freeze_info},
                     "reference_error": self.reference_error,
                     "wind": _r(self.wind[:2], 3) if self.wind_on else None,
+                    "vel_ff": _r(self.cmd.vel), "follow": dict(self.follow_info) if self.ref.mode == "follow" else None,
                     "rc": None if self.rc_cfg is None else {**(self.drone_rc.status() if self.drone_rc else {}),
                                                             "error": self.rc_error}, "run_dir": self.bridge.current_run_dir,
                     "statustext": [m for _, _, m in self.cmd.messages[-3:]]}
@@ -532,9 +629,12 @@ class PX4BridgeNode(Node):
                 raise ValueError("no p0 and no drone pose yet")
             self.ref = self._make_reference(req, None if p_def is None else p_def.tolist())
             self.t_ref0 = self.t if self.t is not None else 0.0
+            self.follow_sp, self.follow_info = None, self._follow_info0()
             self.ref_active = True
             self.hover_freeze_info = None
             self.cmd.cli_ready = bool(req.get("ready", True))   # CLI / transmitter accepted from now (Isaac: after take-off)
+            if req.get("yaw") is not None:
+                self.cmd.yaw = float(req["yaw"])
             if self.cmd.target is not None and not self.cmd.external:
                 self.cmd.goto(self.ref(0.0)[0])
             self.reference_error = None
@@ -545,9 +645,11 @@ class PX4BridgeNode(Node):
             req = json.loads(msg.data) if msg.data.strip() else {}
             if not isinstance(req, dict):
                 raise ValueError("JSON object expected")
-            unknown = set(req) - {"mode", "preset", "seed", "p0", "ready"}
+            unknown = set(req) - {"mode", "preset", "seed", "p0", "ready", "yaw"}
             if unknown:
-                raise ValueError(f"unknown keys {sorted(unknown)} (mode, preset, seed, p0, ready)")
+                raise ValueError(f"unknown keys {sorted(unknown)} (mode, preset, seed, p0, ready, yaw)")
+            if req.get("yaw") is not None and not math.isfinite(float(req["yaw"])):
+                raise ValueError(f"yaw must be a finite number [rad]: {req['yaw']}")
             self._activate_reference(req)
         except (ValueError, KeyError) as e:
             with self.lock:
