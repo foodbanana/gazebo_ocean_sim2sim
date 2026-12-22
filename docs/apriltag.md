@@ -75,4 +75,5 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py xacro_args:="apriltag_stand
 ## 5. 추종
 
 추종은 [`tag_follow.md`](tag_follow.md) 에 정리했다 (`ocean_sim2sim_follow` 패키지, `drone_motion:=follow`).
-Isaac Sim 에도 같은 태그를 붙일지는 정하지 않았다. 받침대 위 태그는 손목 카메라에 보이지 않으므로 정책 입력과는 관계없다.
+Isaac Sim (drone_grasp_rl `assets/apriltag.py`) 에는 예전 자리 (로봇 base (−0.45, 0, 0), 바닥에 눕힘) 의 판이 있다 (2026-12-23 기준).
+새 자리 (뱃머리 받침대) 로 옮길지는 Isaac 쪽에서 정한다. 받침대 위 태그는 손목 카메라에 보이지 않으므로 정책 입력과는 관계없다.

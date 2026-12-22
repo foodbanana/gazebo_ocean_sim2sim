@@ -173,7 +173,8 @@ bridge 가 VRX 바람 토픽 `/vrx/debug/wind/speed` (돌풍 포함), `/vrx/debu
 `F = R · (−D · Rᵀ (v − w))`, D = (0.5, 0.3, 0) 몸체 축 (Pegasus 값 그대로). 바람이 없으면 (토픽 값 0) 예전과 같다 (Isaac Sim 에는 바람 없음).
 bridge 파라미터 `wind:=false` = 드론에 바람 끔. 상태 JSON `wind` = 지금 드론이 받는 바람 (world x, y).
 
-- 기울기 (측정): 5 m/s 옆바람 (몸체 y, D 0.3) 돌풍 1 m/s → 평균 10.3 ~ 10.7°, 최대 14.7 ~ 14.9°. 예상 atan(0.3·5 / (0.8·9.81)) = 11°
+- 기울기 (측정): 5 m/s 옆바람 (몸체 y, D 0.3) 돌풍 1 m/s → 평균 10.3 ~ 10.7°, 최대 14.4 ~ 15.2°. 예상 atan(0.3·5 / (0.8·9.81)) = 11°.
+  앞뒤 바람 (몸체 x, D 0.5): 3 m/s → 10.8° (예상 11°), 5 m/s + 돌풍 1 → 평균 16.9°, 최대 22.4° (예상 18°)
 - 이 공기저항 계수는 Pegasus 의 선형 값이다. 5 m/s 보다 센 바람에서는 맞는지 모른다 (실제 드론은 속도 제곱에 가까움)
 
 ### PX4 hover thrust (`drone_px4.yaml` `hover_thrust: model`)
@@ -185,10 +186,13 @@ PX4 로그 (`vehicle_local_position_setpoint`) 를 보니 속도 목표가 −0.
 그래서 제어기가 수평 추력이 실제보다 작게 나온다고 계산한다. 이를 포화로 보고 적분을 멈춘다.
 (hover thrust 추정기 `MPC_USE_HTE` 는 켜져 있지만 수직 축만 고친다.)
 
-- 고침: 기체 값 (회전 반경·관성처럼) 으로 `MPC_THR_HOVER` = 0.379 를 PX4 에 넣는다 (`px4_link.hover_throttle`, isaac_flight.yaml 의 질량·추력 상수·모터 매핑에서 계산)
+- 고침: **바람이 있는 실행에서만** 기체 값 `MPC_THR_HOVER` = 0.379 를 PX4 에 넣는다 (`px4_link.hover_throttle`, isaac_flight.yaml 의 질량·추력 상수·모터 매핑에서 계산).
+  `wamv_arm.launch.py` 가 `wind_speed` / `wind_gust` (없으면 world 파일 값) 가 0 보다 크면 bridge 파라미터 `hover_thrust` 를 `model` 로, 아니면 `px4` 로 준다
 - 결과 (5 m/s, 돌풍 1, 120 s, 정지 hover): 평균 오차 0.60 m → **0.12 m** (남은 것은 돌풍 2 s 주기 흔들림, 120 s 동안 쌓이는 오차 없음)
-- 바람이 없을 때는 차이가 없다 (수직은 z 적분이 맞춤; `regression.py --quick` 결과 같음)
-- `hover_thrust: px4` = 예전 (PX4 기본 0.5, Isaac Sim 과 같음). Isaac 에는 바람이 없어 이 문제가 드러나지 않았다
+- 바람이 없으면 PX4 기본 0.5 (Isaac Sim 과 같은 동작: 수평 적분이 조금씩 새는 상태). 처음에는 늘 기체 값을 쓰게 했다.
+  그랬더니 잔잔한 물에서 놓은 뒤 정착이 느려졌다 (5 s 뒤 앞뒤 4.8 cm, 전에는 1 cm 안팎). 그래서 파지 데모 접근이 시간 초과됐다.
+  그래서 바람이 있을 때만 바꾼다. Isaac 에는 바람이 없어 이 문제가 드러나지 않았다
+- 남은 한계: 몸체 앞뒤 방향 5 m/s + 돌풍 1 m/s 에서는 0.35 m RMS (최대 0.77 m). PX4 기본 게인 (`MPC_XY_VEL_I_ACC` 0.4 등, Isaac 과 같음) 이 돌풍 (2 s) 을 다 막지 못한다 ([`tag_follow.md`](tag_follow.md) 5 장)
 
 ### 태그 추종용 인터페이스 (bridge)
 
