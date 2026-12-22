@@ -69,7 +69,7 @@ mid = big × 0.5, small = big × 0.25 (수집 주력 small, 일부 mid). 사인�
 VRX `vrx::USVWind` (world 파일) 가 보트에 바람 힘을 준다. launch 인자로 바꾼다 (파도처럼 world 파일 임시 복사본):
 
 ```bash
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wind_speed:=5 wind_direction:=1.5708 wind_gust:=1
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wind_speed:=5 wind_direction:=1.5708
 ```
 
 | 인자 | world 요소 | 뜻 |

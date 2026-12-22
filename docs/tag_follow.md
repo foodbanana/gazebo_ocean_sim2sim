@@ -18,15 +18,15 @@ cd ~/vrx_ws && source /opt/ros/jazzy/setup.bash && source .venv/bin/activate && 
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=follow                       # 태그 기준 hover 점 지키기 (follow_mode hold)
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=follow follow_mode:=sweep    # 태그 기준으로 ±15 cm 를 0.10 m/s 로 왕복
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=static drone_camera:=true    # world 고정 + 태그 관찰만 (드론은 안 움직임)
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=follow wind_speed:=5 wind_direction:=1.5708 wind_gust:=1
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=follow wind_speed:=5 wind_direction:=1.5708
 ros2 run rqt_image_view rqt_image_view /drone/camera/image_raw
 ```
 
 평가 (자기 headless sim 을 띄움, `~/ocean_sim2sim_reports/follow_eval/<시각>_<이름>/`):
 
 ```bash
-ros2 run ocean_sim2sim_follow follow_eval.py run K1_follow --drone-motion follow --wind-speed 5 --wind-direction-deg 90 --wind-gust 1
-ros2 run ocean_sim2sim_follow follow_eval.py run K1_static --wind-speed 5 --wind-direction-deg 90 --wind-gust 1 [--retry]
+ros2 run ocean_sim2sim_follow follow_eval.py run K1_follow --drone-motion follow --wind-speed 5 --wind-direction-deg 90
+ros2 run ocean_sim2sim_follow follow_eval.py run K1_static --wind-speed 5 --wind-direction-deg 90 [--retry]
 ros2 run ocean_sim2sim_follow follow_eval.py run A_w5 --drone-mode none --wind-speed 5        # 보트만 (떠밀림)
 ros2 run ocean_sim2sim_follow follow_eval.py table <폴더들>                                     # 비교 표
 ros2 run ocean_sim2sim_follow check_follow.py                                                   # sim 없이 검사 6 개
@@ -106,36 +106,43 @@ ros2 run ocean_sim2sim_follow check_follow.py                                   
 - PX4 가 바람 아래쪽으로 0.6 m 밀려 있던 문제: 바람이 있을 때만 `MPC_THR_HOVER` 를 기체 값 0.379 로 넣어 고침 (0.6 → 0.12 m; 바람이 없으면 Isaac 과 같은 PX4 기본값)
 - 공중 시작 동안 보트가 떠밀린 만큼은 scene 의 접근 단계가 hover 점까지 데려간다 ([`drone_px4.md`](drone_px4.md) 3 장 7)
 
-## 5. 결과 (2026-12-23, `follow_eval.py`, 60 s, hover 점 로봇 base (0.55, 0, 0.75))
+## 5. 결과 (2026-12-23, `follow_eval.py`, 60 s, hover 점 로봇 base (0.55, 0, 0.75), 돌풍 없음)
 
-보고서: `~/ocean_sim2sim_reports/follow_eval/batch_20261223/`. "도달 범위" = Isaac `drone_targets_base` (x 0.45 ~ 0.65, y ±0.2, z 0.70 ~ 0.80),
-로봇 base (수평) 기준. knocked = PX4 목표에서 0.10 m 넘게 벗어난 적이 있음 (drone_grasp_rl `drone_knocked`), 그 시간 비율도 같이 적음.
+보고서: `~/ocean_sim2sim_reports/follow_eval/batch_20261223_nogust/` (K1, K2), `.../batch_20261223/` (K3, 돌풍 있는 예전 K1·K2).
+"도달 범위" = Isaac `drone_targets_base` (x 0.45 ~ 0.65, y ±0.2, z 0.70 ~ 0.80), 로봇 base (수평) 기준.
+knocked = PX4 목표에서 0.10 m 넘게 벗어난 적이 있음 (drone_grasp_rl `drone_knocked`), 그 시간 비율도 같이 적음.
 static = world 고정 hover, retry = 도달 범위를 벗어나면 hover 점을 지금 보트 기준으로 다시 옮김 (사람이 다시 놓는 것과 같음).
+바람은 일정한 바람만 쓴다 (돌풍 `wind_gust` 0, 기본값). 돌풍은 목표 상황에 필요 없다고 정함.
 
-### K1: 잔잔한 물, 옆바람 5 m/s (→ +y), 돌풍 1 m/s
-
-| | static | static + retry | follow hold | follow sweep |
-|---|---|---|---|---|
-| 도달 범위 안 (xy) | 4.0 % | 40.5 % | **91.8 %** | 80.8 % |
-| 처음 벗어난 때 | 2.4 s | 2.5 s | 7.2 s | 1.7 s |
-| 다시 놓기 | 0 | 17 번 | 0 | 0 |
-| 보트 기준 오차 RMS / 최대 | 3.75 / 6.36 m | 0.26 / 0.54 m | 0.12 / 0.25 m | 0.12 / 0.28 m |
-| PX4 목표 오차 RMS / 최대 | 0.13 / 0.32 m | 0.19 / 0.52 m | 0.12 / 0.33 m | 0.13 / 0.29 m |
-| knocked (시간 비율) | 예 (46 %) | 예 (64 %) | 예 (38 %) | 예 (53 %) |
-| 기울기 평균 / 최대 | 10.5 / 14.4° | 10.3 / 14.4° | 10.3 / 15.2° | 10.3 / 15.1° |
-| 드론 속도·가속도 최대 | 0.25 m/s, 0.56 m/s² | 0.41, 0.96 | 0.33, 0.85 | 0.48, 0.91 |
-| 태그 검출 / 가장 긴 끊김 | | | 91.6 % / 1.6 s | 85.1 % / 2.0 s |
-| 태그 측정 잡음 (x, y 표준편차) / 필터 오차 | | | 1.9, 4.1 mm / 5.6 mm | 2.1, 4.9 mm / 6.2 mm |
-
-### K2: 파도 gain 0.3 (→ 0°) + 뒷바람 3 m/s (→ +x, 뱃머리 쪽), 돌풍 0.5 m/s
+### K1: 잔잔한 물, 옆바람 5 m/s (→ +y)
 
 | | static | static + retry | follow hold | follow sweep |
 |---|---|---|---|---|
-| 도달 범위 안 xy / xyz | 10.7 / 5.6 % | 58.2 / 38.5 % | 57.7 / 41.7 % | 57.6 / 40.9 % |
-| 다시 놓기 | 0 | 13 번 | 0 | 0 |
-| 보트 기준 오차 RMS | 1.34 m | 0.11 m | 0.12 m | 0.15 m |
-| 태그 검출 / 가장 긴 끊김 | | | 74.0 % / 3.5 s | 74.7 % / 3.5 s |
-| 따라가기 상태 | | | follow 74 %, predict 8 %, hold 19 % | 비슷 |
+| 도달 범위 안 (xy) | 4.4 % | 40.1 % | **100 %** | 82.6 % |
+| 처음 벗어난 때 | 2.7 s | 2.6 s | 벗어나지 않음 | 1.8 s |
+| 다시 놓기 | 0 | 19 번 | 0 | 0 |
+| 보트 기준 오차 RMS / 최대 | 3.68 / 6.41 m | 0.22 / 0.32 m | 0.07 / 0.09 m | 0.10 / 0.18 m |
+| PX4 목표 오차 RMS / 최대 | 0.08 / 0.12 m | 0.12 / 0.29 m | 0.07 / 0.10 m | 0.10 / 0.19 m |
+| knocked (시간 비율) | 예 (6 %) | 예 (39 %) | 아니오 | 예 (43 %) |
+| 기울기 평균 / 최대 | 10.8 / 12.0° | 10.6 / 12.1° | 10.6 / 11.0° | 10.6 / 13.2° |
+| 드론 속도·가속도 최대 | 0.10 m/s, 0.21 m/s² | 0.24, 0.60 | 0.13, 0.17 | 0.27, 0.45 |
+| 태그 검출 / 가장 긴 끊김 | | | 100 % / 0 s | 84.3 % / 1.2 s |
+| 태그 측정 잡음 (x, y 표준편차) / 필터 오차 | | | 2.2, 2.3 mm / 3.9 mm | 2.2, 4.4 mm / 5.9 mm |
+
+### K2: 파도 gain 0.3 (→ 0°) + 뒷바람 3 m/s (→ +x, 뱃머리 쪽)
+
+| | static | static + retry | follow hold | follow sweep |
+|---|---|---|---|---|
+| 도달 범위 안 xy | 7.1 % | 79.7 % | **93.4 %** | **95.1 %** |
+| 처음 벗어난 때 | 4.3 s | 5.0 s | 18.3 s | 2.8 s |
+| 다시 놓기 | 0 | 12 번 | 0 | 0 |
+| 보트 기준 오차 RMS / 최대 | 1.32 / 2.33 m | 0.08 / 0.13 m | 0.07 / 0.11 m | 0.10 / 0.14 m |
+| PX4 목표 오차 RMS / 최대 | 0.07 / 0.10 m | 0.07 / 0.11 m | 0.07 / 0.11 m | 0.10 / 0.13 m |
+| knocked (시간 비율) | 아니오 | 예 (10 %) | 예 (5 %) | 예 (41 %) |
+| 태그 검출 / 가장 긴 끊김 | | | 100 % / 0 s | 99.6 % / 0.2 s |
+
+(참고, 돌풍을 넣었던 첫 측정: K1 + 돌풍 1 m/s → follow hold 91.8 %, sweep 80.8 %, retry 40.5 %, static 4.0 %.
+K2 + 돌풍 0.5 m/s → follow 58 %, retry 58 %, static 11 %. 돌풍이 있으면 드론이 앞뒤로 ±0.1 ~ 0.25 m 흔들리고, 앞으로 밀려 태그 위를 지나가 검출이 74 % 로 떨어졌다)
 
 ### K3: 파도 gain 0.3 (→ 0°) 만
 
@@ -162,17 +169,16 @@ static = world 고정 hover, retry = 도달 범위를 벗어나면 hover 점을 
 
 ### 정리
 
-- 옆바람 (K1) 과 파도만 (K3): 태그 추종이 드론을 팔 도달 범위 안에 붙잡아 둔다 (92 %, 100 %). world 고정은 몇 초 안에 벗어난다 (4 %, 52 %).
-  다시 놓기 (retry) 를 해도 41 % 이고, 60 s 에 17 번을 옮겨야 한다
+- 세 조건 모두 태그 추종이 드론을 팔 도달 범위 안에 붙잡아 둔다 (옆바람 100 %, 파도 + 뒷바람 93 %, 파도만 100 %).
+  world 고정은 몇 초 안에 벗어난다 (4 %, 7 %, 52 %). 다시 놓기 (retry) 는 40 ~ 80 % 이고, 60 s 에 12 ~ 19 번을 옮겨야 한다
+- sweep (y 방향 ±15 cm 왕복) 은 왕복 끝이 도달 범위 (y ±0.2 m) 끝에서 5 cm 안쪽이라, PX4 오차가 더해지면 벗어난다 (83 ~ 95 %)
 - z 는 따라가지 않으므로 (요청대로 world 고정) 파도가 있으면 상하 움직임 때문에 xyz 비율이 xy 보다 낮다 (K3 68 %).
   이 부분은 팔이 맞춰야 한다 (Isaac `follow_z` false 와 같음)
-- **뒷바람 (K2) 에서는 추종이 retry 보다 낫지 않다 (58 %)**. 이유는 두 가지다:
-  1. 몸체 앞뒤 방향 바람은 공기저항이 크다 (D 0.5, 옆은 0.3). PX4 기본 게인 (Isaac 과 같음) 은 돌풍을 다 막지 못해 앞뒤로 ±0.1 ~ 0.25 m 흔들린다.
-     도달 범위는 x 방향이 ±0.10 m 로 좁다
-  2. 드론이 바람에 앞으로 밀리면 태그 (x 0.90) 위를 지나간다. 그러면 앞쪽 아래를 보는 카메라에서 태그가 빠진다 (검출 74 %, 최대 3.5 s 끊김, hold 19 %)
-- 드론 기울기: 옆바람 5 m/s → 10.3 ~ 10.5° (최대 15°). 앞뒤 3 m/s → 10.8°. 앞뒤 5 m/s + 돌풍 1 → 16.9° (최대 22.4°). 요청의 예상 (3 m/s 11°, 5 m/s 18°) 과 맞다
-- PX4 정지 hover 오차 (world): 앞뒤 3 m/s 0.07 m, 옆 5 m/s + 돌풍 0.13 m (RMS), **앞뒤 5 m/s + 돌풍 0.35 m (RMS), 최대 0.77 m**. 큰 바람에서는 PX4 위치 제어가 한계다
-- 태그 측정: 0.35 ~ 0.5 m 거리에서 축마다 잡음 2 ~ 5 mm, 치우침 2 mm 이하, 방향 0.1°. 필터 출력 4 ~ 7 mm. 영상에서 setpoint 까지 15 ms, 검출 13 ~ 15 ms
+- 드론 기울기: 옆 5 m/s → 10.6 ~ 10.8°, 앞뒤 3 m/s → 10.7 ~ 10.8°, 앞뒤 5 m/s → 17.7°. 요청의 예상 (3 m/s 11°, 5 m/s 18°) 과 맞다
+- PX4 정지 hover 오차 (world, RMS): 앞뒤 3 m/s 0.07 m, 옆 5 m/s 0.08 m.
+  **앞뒤 5 m/s 는 바람 아래로 0.30 m 일정하게 밀려 있다** (60 s 동안 0.29 ~ 0.31 m, 줄지 않음; 추정 위치와 참값 차이 7 mm 라 추정 문제는 아님).
+  원인은 확인하지 않았다. 추정: PX4 수평 속도 적분의 anti-windup 이 계속 걸려 적분이 새는 것 (추력이 회전 속도의 제곱이라 기울수록 PX4 가 가정한 추력과 달라짐)
+- 태그 측정: 0.35 ~ 0.5 m 거리에서 축마다 잡음 2 ~ 4 mm, 치우침 2 mm 이하, 방향 0.1°. 필터 출력 3 ~ 6 mm. 영상에서 setpoint 까지 15 ms, 검출 13 ~ 15 ms
 
 ## 6. Isaac `follow_asset` 과 다른 점
 
@@ -180,16 +186,16 @@ static = world 고정 hover, retry = 도달 범위를 벗어나면 hover 점을 
 |---|---|---|
 | 보트 자세를 얻는 곳 | 시뮬레이터의 base 자세 (참값) | 드론 카메라의 태그 검출 (30 Hz) + 칼만 필터 |
 | 지연 | 0.1 s 고정 | 영상 → setpoint 15 ms. 영상 시각의 PX4 추정 자세로 변환하고, 필터 예측으로 지금 값을 씀 |
-| 잡음 | xy 2 mm (정규분포) | 측정 2 ~ 5 mm (축마다), 필터 출력 4 ~ 7 mm. 태그를 잃는 시간이 있음 (K1 8 %, K2 26 %) |
+| 잡음 | xy 2 mm (정규분포) | 측정 2 ~ 4 mm (축마다), 필터 출력 3 ~ 6 mm. hold 에서는 태그를 잃지 않음, sweep 은 잃는 때가 있음 (K1 16 %, K2 0.4 %) |
 | 목표 움직임 | 목표 이동량을 gain 2.0 으로 따라감, 속도 ≤ 0.5 m/s, 가속도 ≤ 1 m/s² | 목표 = 필터 위치 + 오프셋 그대로, 속도 앞먹임. 따라잡기 (시작·hold 뒤) 만 앞먹임 위로 ≤ 0.3 m/s. 가속도 제한 없음 (PX4 위치 P 0.95 + 속도 고리) |
-| 측정된 드론 속도·가속도 최대 | (≤ 0.5 m/s, ≤ 1 m/s²) | K1 0.33 m/s, 0.85 m/s²; sweep 0.48 m/s, 0.91 m/s² |
+| 측정된 드론 속도·가속도 최대 | (≤ 0.5 m/s, ≤ 1 m/s²) | hold 0.13 m/s, 0.17 m/s²; sweep 0.27 m/s, 0.47 m/s² |
 | z | 따라가지 않음 | 따라가지 않음 |
 | yaw | base yaw 변화만큼 목표를 돌림 | 태그 yaw + 오프셋, 회전 속도 앞먹임 |
 | 태그를 잃으면 | 없음 | 0.75 s 예측, 그 뒤 world 정지 |
-| 바람 | 없음 | 보트·드론에 같은 바람 (드론 기울기 10 ~ 17°) |
-| 드론 위치 오차 원인 | 지연·잡음·제한 | 위 + 바람·돌풍에 대한 PX4 위치 제어 한계 (K1 0.12 m RMS) |
+| 바람 | 없음 | 보트·드론에 같은 일정한 바람 (드론 기울기 11 ~ 18°) |
+| 드론 위치 오차 | 지연·잡음·제한에서 | 바람 속 PX4 위치 제어 (hold 0.07 m RMS; 앞뒤 5 m/s 는 0.30 m 일정하게 밀림) |
 
-정책은 따라오는 드론으로 학습하지 않았다. Isaac 의 따라가기 (0.5 m/s, 1 m/s² 제한) 보다 Gazebo 드론은 바람 속에서 더 크게 흔들린다 (±0.1 ~ 0.25 m, 2 ~ 8 s 주기).
+정책은 따라오는 드론으로 학습하지 않았다. Gazebo 드론은 바람 속에서 보트 기준 0.07 m (RMS) 안팎 어긋나 있다 (Isaac 은 잡음 2 mm + 지연 0.1 s).
 
 ## 7. 검사 (`check_follow.py`, sim 없음)
 
