@@ -37,12 +37,17 @@
 #                                accepted from now (status ready; false = scene still in the air start, e.g. lifting
 #                                off the anchor). Errors: log + state "reference_error"
 #       /drone/px4/state (pub)   std_msgs/String JSON at state_rate Hz sim
+#       /vrx/debug/wind/speed, /vrx/debug/wind/direction (sub, std_msgs/Float32, VRX bridge of vrx::USVWind: speed
+#                                [m/s] incl. gusts, direction [deg] the wind blows to): parameter wind true -> the drone
+#                                drag acts on the air-relative velocity v - w (same wind and gusts as the boat). No
+#                                message yet = still air (Isaac Sim)
 #     parameters: config, flight_config, px4_dir (~/PX4-Autopilot), report_dir, seed (virtual sensor noise seed),
 #       hover_mode, hover_preset, hover_seed (defaults for the reference), prop_spin (true: props turn with the Isaac
 #       rule, like Isaac Sim with GUI; false: held still, like Isaac Sim headless), use_sim_time (forced true),
 #       rc (true: real transmitter, drone_rc.DroneRc every exchange before PX4Commander.tick = Isaac --drone-rc on),
 #       rc_config (config/rc_input.yaml), rc_port (serial device, empty = rc_config port; auto = find the Pico in
-#       /dev/serial/by-id by name)
+#       /dev/serial/by-id by name), wind (true: wind from the VRX wind topics on the drone drag, docs/waves.md),
+#       hover_thrust (model | px4 | empty = drone_px4.yaml hover_thrust; wamv_arm.launch.py: model when the run has wind)
 #   Transmitter (rc true): rc_input.yaml px4_params are added to the PX4 start parameters; the scene must fly a static
 #     reference (hover sine + transmitter = two drivers, refused by the launch file as in Isaac). A serial error (Pico
 #     unplugged) switches the transmitter off for this run: taken back to Offboard hover + error log (Isaac: exception).
@@ -82,7 +87,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.experimental import EventsExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from std_msgs.msg import String
+from std_msgs.msg import Float32, String
 from std_srvs.srv import Trigger
 
 from ocean_sim2sim_drone import rc_input
@@ -121,10 +126,14 @@ class PX4BridgeNode(Node):
         self.declare_parameter("rc", False)
         self.declare_parameter("rc_config", os.path.join(share, "config", "rc_input.yaml"))
         self.declare_parameter("rc_port", "")
+        self.declare_parameter("wind", True)
+        self.declare_parameter("hover_thrust", "")
         gp = lambda n: self.get_parameter(n).value  # noqa: E731
 
         with open(os.path.expanduser(gp("config")), encoding="utf-8") as f:
             self.cfg = cfg = yaml.safe_load(f)
+        if gp("hover_thrust"):                                   # launch: model with wind, px4 without (docs 9)
+            cfg["hover_thrust"] = gp("hover_thrust")
         self.fl = load_flight(os.path.expanduser(gp("flight_config")))
         px4c, sensors, auto = px4_link.build_px4_config(cfg, self.fl)
         self.rc_cfg = rc_input.load_config(os.path.expanduser(gp("rc_config"))) if gp("rc") else None
@@ -173,6 +182,9 @@ class PX4BridgeNode(Node):
         self.t_next_state = None
         self.dt_warned = False
         self.t_prev = None
+        # wind (world) on the drag: vrx::USVWind speed (gusts included) and direction from the VRX debug topics
+        self.wind_on = bool(gp("wind"))
+        self.wind_speed, self.wind_dir_deg, self.wind = None, None, np.zeros(3)
 
         self.get_logger().info(f"PX4 airframe params from {gp('flight_config')}: {json.dumps(auto)}")
         self.get_logger().info(f"PX4 params (PX4_PARAM_*): {json.dumps(self.px4_params)}")
@@ -186,6 +198,11 @@ class PX4BridgeNode(Node):
         self.create_service(Trigger, "/drone/px4/status", self._srv(lambda: self.state()), callback_group=cb_srv)
         self.create_subscription(PointStamped, "/drone/px4/target", self._on_target, 10, callback_group=cb_sub)
         self.create_subscription(String, "/drone/px4/reference_cmd", self._on_reference_cmd, 10, callback_group=cb_sub)
+        if self.wind_on:
+            self.create_subscription(Float32, "/vrx/debug/wind/speed", lambda m: self._on_wind(speed=m.data), 10,
+                                     callback_group=cb_sub)
+            self.create_subscription(Float32, "/vrx/debug/wind/direction", lambda m: self._on_wind(direction=m.data), 10,
+                                     callback_group=cb_sub)
 
         # CLI answers while sim time stands still (Gazebo paused / plugin not connected): Isaac ticked the commander
         #   every app loop. Only runs when no exchange came for 0.5 s wall, so it never interleaves with lockstep.
@@ -282,7 +299,7 @@ class PX4BridgeNode(Node):
             self.n_exchange += 1
             reply = np.zeros(10)                            # wrench + prop speeds, zero while PX4 is not running
             if self.bridge.started and self.error is None:
-                force, torque = self.thrust.step(dt, R, v)       # previous step's command (one step delay, Isaac order)
+                force, torque = self.thrust.step(dt, R, v, self.wind)   # previous step's command (one step delay, Isaac order)
                 v_s, w_s = self.kin(dt, p, R, v, w)
                 try:
                     _w = time.monotonic()
@@ -306,6 +323,17 @@ class PX4BridgeNode(Node):
                 self.pub_state.publish(String(data=json.dumps(self.state())))
             self.wall_last_exchange = time.monotonic()
         return reply
+
+    def _on_wind(self, speed=None, direction=None):
+        """VRX wind topics -> wind vector (world). Applied from the next exchange (topics at 50 Hz wall, gusts: 2 s)."""
+        with self.lock:
+            if speed is not None:
+                self.wind_speed = float(speed)
+            if direction is not None:
+                self.wind_dir_deg = float(direction)
+            if self.wind_speed is not None and self.wind_dir_deg is not None:
+                a = math.radians(self.wind_dir_deg)
+                self.wind = np.array([self.wind_speed * math.cos(a), self.wind_speed * math.sin(a), 0.0])
 
     def _rc_update(self):
         if self.drone_rc is None:
@@ -368,6 +396,7 @@ class PX4BridgeNode(Node):
                                   "t0": round(self.t_ref0, 4) if self.ref_active else None,
                                   "freeze": self.hover_freeze_info},
                     "reference_error": self.reference_error,
+                    "wind": _r(self.wind[:2], 3) if self.wind_on else None,
                     "rc": None if self.rc_cfg is None else {**(self.drone_rc.status() if self.drone_rc else {}),
                                                             "error": self.rc_error}, "run_dir": self.bridge.current_run_dir,
                     "statustext": [m for _, _, m in self.cmd.messages[-3:]]}

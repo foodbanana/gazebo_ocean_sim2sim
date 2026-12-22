@@ -17,6 +17,7 @@
 #      It exits on an invalid command -> the whole launch shuts down (no silent fallback).
 
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -81,6 +82,9 @@ def launch(context, *args, **kwargs):
             'wave_gain': arg('wave_gain'),
             'wave_period': arg('wave_period'),
             'wave_direction': arg('wave_direction'),
+            'wind_speed': arg('wind_speed'),
+            'wind_direction': arg('wind_direction'),
+            'wind_gust': arg('wind_gust'),
             'aux_views': str(aux),
         }.items())
 
@@ -158,6 +162,8 @@ def launch(context, *args, **kwargs):
                                               'drone_motion': arg('drone_motion'), 'hover_preset': arg('hover_preset')}])
     nodes = [cleanup, sim, rsp, spawner, interface, stop_on_interface_exit, sensor_bridge, scene_bridge, scene]
     if arg('drone_mode') == 'px4':
+        # PX4 MPC_THR_HOVER: the airframe value with wind, the PX4 default (= Isaac Sim) without (docs/drone_px4.md 9)
+        hover_thrust = 'model' if _windy(arg('world'), arg('wind_speed'), arg('wind_gust')) else 'px4'
         # PX4 SITL bridge (ocean_sim2sim_drone, docs/drone_px4.md). Needs the Python venv with pymavlink: launch from a
         # terminal where ~/vrx_ws/.venv is activated (README). It starts PX4 itself (px4_dir).
         nodes.append(Node(
@@ -166,11 +172,29 @@ def launch(context, *args, **kwargs):
             output='screen',
             parameters=[{'px4_dir': arg('px4_dir'), 'prop_spin': arg('prop_spin').lower() in ('true', '1', 'yes'),
                          # drone_motion rc: the real transmitter flies the drone after the air start (docs/teleop.md)
-                         'rc': arg('drone_motion') == 'rc', 'rc_port': arg('rc_port')}]))
+                         'rc': arg('drone_motion') == 'rc', 'rc_port': arg('rc_port'),
+                         'hover_thrust': hover_thrust}]))
     return nodes
 
 
 GROUND_TRUTH_GZ = '/sim/boat_ground_truth'     # gz topic = ROS topic (GroundTruthPublisher, ground_truth:=true)
+
+
+def _windy(world, speed, gust):
+    """True if the run has wind: the wind_speed / wind_gust launch args, else the world file USVWind values."""
+    src = os.path.splitext(world)[0] + '.sdf'
+    if not os.path.isabs(src):
+        src = os.path.join(get_package_share_directory('ocean_sim2sim_gazebo'), 'worlds', src)
+    with open(src, encoding='utf-8') as f:
+        sdf = f.read()
+    vals = []
+    for given, tag in ((speed, 'wind_mean_velocity'), (gust, 'var_wind_gain_constants')):
+        if given:
+            vals.append(float(given))
+        else:
+            m = re.search(rf'<{tag}>\s*([^<]+?)\s*</{tag}>', sdf)
+            vals.append(float(m.group(1)) if m else 0.0)
+    return any(v > 0 for v in vals)
 
 
 def generate_launch_description():
@@ -192,6 +216,11 @@ def generate_launch_description():
         ('wave_period', '', 'VRX wavefield peak period [s] (empty = world file value)'),
         ('wave_direction', '', 'VRX wavefield mean direction [rad], 0 = waves travel to +x = towards the bow at start '
                                '(empty = world file value, 0)'),
+        ('wind_speed', '', 'mean wind speed [m/s] (vrx::USVWind on the boat; the PX4 drone gets the same wind; empty = '
+                           'world file value, 0). docs/waves.md'),
+        ('wind_direction', '', 'wind direction [rad] the wind blows TO, 0 = +x = towards the bow at start (same as '
+                               'wave_direction; empty = world file value, 240 deg = 4.19 rad)'),
+        ('wind_gust', '', 'gust standard deviation [m/s] (time constant 2 s, fixed seed; empty = world file value, 0)'),
         ('drone_mode', 'px4', 'px4 = PX4 SITL flies the drone (venv + PX4-Autopilot needed); fixed = held on a world '
                               'anchor; none = no drone (boat motion recordings)'),
         ('ground_truth', 'false', 'true = boat ground truth pose / body-frame velocity every physics step on '

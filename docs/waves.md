@@ -18,7 +18,7 @@ launch 인자로 바꿀 수 있다 (world 파일 복사본을 임시 폴더에 �
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18          # wave_period:=5
 ```
 
-바람: `USVWind` 평균 0 m/s (보트에만, 드론에는 바람 없음 = Isaac Sim 과 같음).
+바람: 기본 0 m/s (Isaac Sim 과 같음). launch 인자로 켤 수 있다 (6 장).
 
 ## 2. 세기별 로봇 베이스 움직임 (측정, 2026-11-03)
 
@@ -63,3 +63,25 @@ mid = big × 0.5, small = big × 0.25 (수집 주력 small, 일부 mid). 사인�
 
 - **보트 떠밀림 → 그대로 둠 (2026-11-03 사용자 결정 (a))**: 보트는 파도에 떠밀리고, world 에 떠 있는 드론과의 거리가 에피소드 중 바뀐다.
   이것이 보려는 현상이고, 이를 다루는 알고리즘 (떠밀림·흔들림 보상) 을 따로 만들 예정. 추진기 자리 유지·리셋 때 제자리 옮기기는 하지 않음
+
+## 6. 바람 (2026-12-23)
+
+VRX `vrx::USVWind` (world 파일) 가 보트에 바람 힘을 준다. launch 인자로 바꾼다 (파도처럼 world 파일 임시 복사본):
+
+```bash
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wind_speed:=5 wind_direction:=1.5708 wind_gust:=1
+```
+
+| 인자 | world 요소 | 뜻 |
+|---|---|---|
+| `wind_speed` | `wind_mean_velocity` | 평균 풍속 [m/s], 0 이상 |
+| `wind_direction` | `wind_direction` [deg] | 바람이 **불어 가는** 방향 [rad], world +x 에서 (0 = 처음 뱃머리 쪽, `wave_direction` 과 같은 규칙). launch 가 deg 로 바꿔 넣음. world 기본값 240° |
+| `wind_gust` | `var_wind_gain_constants` | 돌풍 표준편차 [m/s] (Ornstein–Uhlenbeck, 시간 상수 2 s, `random_seed` 10 고정 → 매번 같은 돌풍), 0 이상 |
+
+- 힘: world 축마다 c · w|w|, c = (0.5, 0.5, 0.33) (`wamv/base_link`). 보트 방향과 관계없이 world 기준이다
+- 회전 토크: −2 · c_z · w_x · w_y. 이것도 보트 방향과 관계없다. 그래서 비스듬한 바람 (축이 아닌 방향, 예 240°) 은 보트를 **계속 돌린다** (바람을 향해 서는 복원이 없음).
+  축 방향 바람 (0°, 90°, ...) 은 토크 0
+- 풍속 토픽 `/vrx/debug/wind/speed` (평균 + 돌풍), `/vrx/debug/wind/direction` [deg]. world 의 `update_rate` 를 10 → 50 Hz 로 올렸다 (드론이 이 값을 읽으므로. 벽시계 기준)
+- **드론에도 같은 바람이 분다**: PX4 bridge 가 위 토픽을 읽어 드론 공기저항에 v − w 를 쓴다 ([`drone_px4.md`](drone_px4.md) 9 장). Isaac Sim 드론에는 바람이 없다
+- 바람이 있으면 PX4 `MPC_THR_HOVER` 를 기체 값으로 바꾼다 (launch 가 자동, [`drone_px4.md`](drone_px4.md) 9 장)
+- `record_run.py` 도 `--wind-speed`, `--wind-direction-deg`, `--wind-gust` 를 받고, meta.json `wind` 에 실제 값을 적는다

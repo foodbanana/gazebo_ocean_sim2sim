@@ -372,7 +372,9 @@
       <var_wind_time_constants>2</var_wind_time_constants>
       <random_seed>10</random_seed>
       <!-- set to zero/empty to randomize -->
-      <update_rate>10</update_rate>
+      <!-- wind speed / direction topics [Hz wall]: the PX4 drone bridge reads the wind (gusts included) from them
+           (docs/waves.md, wind); 10 = VRX default -->
+      <update_rate>50</update_rate>
       <topic_wind_speed>/vrx/debug/wind/speed</topic_wind_speed>
       <topic_wind_direction>/vrx/debug/wind/direction</topic_wind_direction>
     </plugin>

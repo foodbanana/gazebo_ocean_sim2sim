@@ -26,6 +26,13 @@ arm_timeout: 30.0         # s sim, arm service: until PX4 reports armed + OFFBOA
                           #   connect_timeout + leg_timeout of its take-off leg; arming took about 1.5 s there)
 stall_timeout: 10.0       # s wall clock, services fail if sim time does not advance (Gazebo paused / plugin not connected)
 state_rate: 10.0          # Hz sim, /drone/px4/state
+# PX4 MPC_THR_HOVER (2026-12-23): px4 = PX4 default 0.5 (Isaac Sim); model = the level hover thrust of the airframe
+#   (px4_link.hover_throttle, 0.379 for iris_075). With 0.5 the PX4 horizontal anti-windup (acceleration setpoint vs
+#   thrust x g / hover thrust) always sees saturation: the velocity integral leaks. No wind: that is the Isaac Sim
+#   behaviour (kept). Steady wind: the integral cannot build up, the drone stays 0.6 m downwind at 5 m/s.
+#   wamv_arm.launch.py sets the bridge parameter hover_thrust = model when the run has wind (wind_speed / wind_gust > 0)
+#   and px4 without (docs/drone_px4.md 9). This value is used when the parameter is empty.
+hover_thrust: px4
 
 # px4_sitl.yaml position_sources.mocap (decision 2026-10-02: indoor motion capture gives the position)
 #   EKF2 external vision for horizontal + vertical position + yaw (mag, GPS, flow, range off), delay = sensor latency

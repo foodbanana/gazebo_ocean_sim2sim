@@ -18,6 +18,7 @@ from launch.actions import OpaqueFunction
 from launch.actions import RegisterEventHandler
 from launch.event_handlers import OnShutdown
 from launch.substitutions import LaunchConfiguration
+import math
 import os
 import tempfile
 import shutil
@@ -41,8 +42,9 @@ def launch(context, *args, **kwargs):
     tmp_dirs = []
     aux = flag('aux_views')
     waves = {'gain': arg('wave_gain'), 'period': arg('wave_period'), 'direction': arg('wave_direction')}
-    if any(waves.values()) or aux:
-        world_name = _world_copy(world_name, waves, aux, tmp_dirs)
+    wind = {'speed': arg('wind_speed'), 'direction': arg('wind_direction'), 'gust': arg('wind_gust')}
+    if any(waves.values()) or any(wind.values()) or aux:
+        world_name = _world_copy(world_name, waves, aux, tmp_dirs, wind)
     sim_mode = arg('sim_mode')
     robot_urdf = arg('urdf')
     # The boat is always spawned at the world origin.
@@ -90,10 +92,37 @@ AUX_VIEW_PANELS = ''.join(f'''
       </plugin>''' for title, name in (('Side view', 'side'), ('Top view', 'top')))
 
 
-def _world_copy(world_name, waves, aux_views, tmp_dirs):
+# vrx::USVWind elements set by the wind launch arguments (docs/waves.md, wind):
+#   speed     -> wind_mean_velocity       [m/s] mean wind speed
+#   direction -> wind_direction           launch argument in rad (same as wave_direction: the direction the wind blows
+#                                         TO, 0 = +x), written in degrees (USVWind unit)
+#   gust      -> var_wind_gain_constants  [m/s] = standard deviation of the gust speed (USVWind: first-order filtered
+#                                         noise with gain K sqrt(2 tau) / tau -> stationary variance K^2)
+WIND_ELEMENTS = {'speed': 'wind_mean_velocity', 'direction': 'wind_direction', 'gust': 'var_wind_gain_constants'}
+
+
+def _set_wind(sdf, src, wind):
+    for key, val in (wind or {}).items():
+        if not val:
+            continue
+        v = float(val)                                    # error on a bad number
+        if key in ('speed', 'gust') and v < 0:
+            raise RuntimeError(f'wind_{key} must be >= 0 (direction sets where the wind blows to): {val}')
+        if key == 'direction':
+            v = math.degrees(v)
+        tag = WIND_ELEMENTS[key]
+        pat = re.compile(r'(<' + tag + r'>)\s*[-0-9.eE+]+\s*(</' + tag + r'>)')
+        sdf, n = pat.subn(r'\g<1>' + repr(v) + r'\g<2>', sdf)
+        if n != 1:
+            raise RuntimeError(f'{src}: USVWind <{tag}> found {n} times (expected 1)')
+    return sdf
+
+
+def _world_copy(world_name, waves, aux_views, tmp_dirs, wind=None):
     """Copy of the world with other VRX wavefield gain / period / direction (waves: key -> value string, empty = keep;
     the vrx::PublisherPlugin message on
-    /vrx/wavefield/parameters; the boat buoyancy and the wave visual both read it, docs/waves.md) and / or the GUI
+    /vrx/wavefield/parameters; the boat buoyancy and the wave visual both read it, docs/waves.md), other USVWind values
+    (wind: speed / direction / gust -> value string, empty = keep; WIND_ELEMENTS) and / or the GUI
     panels of the operator views (aux_views: ImageDisplay of /aux_view/side and /aux_view/top, cameras from
     aux_views.xacro, docs/teleop.md). Same file name (= world name, used in the topic names) in a temporary folder,
     removed on shutdown."""
@@ -110,6 +139,7 @@ def _world_copy(world_name, waves, aux_views, tmp_dirs):
         sdf, n = pat.subn(r'\g<1>' + val, sdf)
         if n != 1:
             raise RuntimeError(f'{src}: wavefield parameter "{key}" found {n} times (expected 1)')
+    sdf = _set_wind(sdf, src, wind)
     if aux_views:
         if sdf.count('</gui>') != 1:
             raise RuntimeError(f'{src}: no single <gui> block for the aux view panels')
@@ -157,6 +187,12 @@ def generate_launch_description():
         ('wave_period', '', 'VRX wavefield peak period [s] (empty = as in the world file; empty_ocean 5)'),
         ('wave_direction', '', 'VRX wavefield mean direction [rad] the waves travel to, in the world x-y plane '
                                '(0 = +x = towards the bow of the boat at start; empty = as in the world file, 0)'),
+        ('wind_speed', '', 'vrx::USVWind mean wind speed [m/s] on the boat (empty = as in the world file, 0). The PX4 '
+                           'drone reads the same wind (/vrx/debug/wind/*). docs/waves.md'),
+        ('wind_direction', '', 'wind direction [rad] the wind blows TO, in the world x-y plane (0 = +x, same as '
+                               'wave_direction; empty = as in the world file, 240 deg = 4.19 rad)'),
+        ('wind_gust', '', 'gust standard deviation [m/s] (USVWind var_wind_gain_constants, time constant 2 s; empty = '
+                          'as in the world file, 0)'),
         ('aux_views', 'False', 'True: GUI panels Side view / Top view (cameras: urdf xacro arg aux_views:=true)'),
     ]
     return LaunchDescription(

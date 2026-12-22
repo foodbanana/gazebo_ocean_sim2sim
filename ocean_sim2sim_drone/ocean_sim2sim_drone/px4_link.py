@@ -343,8 +343,22 @@ def build_px4_config(cfg, fl, position_source=None):
             raise ValueError(f"position source '{ps}' enables {k}: not ported (mocap only)")
     sensors["mocap"]["enabled"] = bool(src["mocap"])
     auto = airframe_params(fl)
+    ht = cfg.get("hover_thrust", "px4")
+    if ht == "model":
+        auto["MPC_THR_HOVER"] = round(hover_throttle(fl), 3)
+    elif ht != "px4":
+        raise ValueError(f"drone_px4.yaml hover_thrust must be model or px4: {ht}")
     px4c["params"] = {**(src["params"] or {}), **auto, **(px4c["params"] or {})}
     return px4c, sensors, auto
+
+
+def hover_throttle(fl):
+    """PX4 normalized thrust of a level hover of this airframe: omega_hover = sqrt(m g / (n k)) through the PX4 motor
+    mapping omega = scaling u + zero_position_armed (rotor 0 values)."""
+    px4c = fl["px4"]
+    n = len(fl["rotors"])
+    w = math.sqrt(float(fl["mass"]) * 9.81 / (n * float(fl["rotor_constant"])))
+    return (w - float(px4c["zero_position_armed"][0])) / float(px4c["input_scaling"][0])
 
 
 # -- sensor kinematics (Isaac drone_flight.py: px4.sensor_kinematics pose_difference, _log_so3, DroneFlight._step) --

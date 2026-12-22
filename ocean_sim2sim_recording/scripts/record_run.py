@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime
 
 import rclpy
@@ -106,6 +107,12 @@ class Run:
             largs['wave_period'] = repr(float(self.a.wave_period))
         if self.a.wave_direction_deg is not None:
             largs['wave_direction'] = repr(math.radians(self.a.wave_direction_deg))
+        if self.a.wind_speed is not None:
+            largs['wind_speed'] = repr(float(self.a.wind_speed))
+        if self.a.wind_direction_deg is not None:
+            largs['wind_direction'] = repr(math.radians(self.a.wind_direction_deg))
+        if self.a.wind_gust is not None:
+            largs['wind_gust'] = repr(float(self.a.wind_gust))
         self.info['launch_args'] = largs
         self.launch = self.popen(['ros2', 'launch', lc['package'], lc['file']] + [f'{k}:={v}' for k, v in largs.items()],
                                  'launch')
@@ -265,6 +272,21 @@ class Run:
         self.log(f'done: {self.dir}')
         return 0 if valid else 1
 
+    def wind_meta(self):
+        """vrx::USVWind of this run: world file values, replaced by the --wind-* arguments (as the launch does)."""
+        a = self.a
+        world = os.path.join(get_package_share_directory('ocean_sim2sim_gazebo'), 'worlds', a.world + '.sdf')
+        plug = next(p for p in ET.parse(world).getroot().iter('plugin') if p.get('name') == 'vrx::USVWind')
+        val = lambda tag: float(plug.find(tag).text)  # noqa: E731
+        speed = val('wind_mean_velocity') if a.wind_speed is None else float(a.wind_speed)
+        direction = val('wind_direction') if a.wind_direction_deg is None else float(a.wind_direction_deg)
+        gust = val('var_wind_gain_constants') if a.wind_gust is None else float(a.wind_gust)
+        return {'mean_velocity_mps': speed, 'direction_to_deg': direction, 'gust_std_mps': gust,
+                'gust_time_constant_s': val('var_wind_time_constants'), 'random_seed': int(val('random_seed')),
+                'note': 'vrx::USVWind: force c w|w| per world axis on wamv/base_link (c 0.5 0.5) and yaw torque '
+                        '-2 c_z w_x w_y (c_z 0.33) from the wind relative to the boat; direction = where the wind blows '
+                        'to, from world +x; the PX4 drone gets the same wind (drag on the air-relative velocity)'}
+
     def write_meta(self, urdf, waves, sent, valid):
         a, cfg = self.a, self.cfg
         arm_cfg = cfg['arm_motion']
@@ -277,7 +299,7 @@ class Run:
                      'seed': a.seed, 'config': arm_cfg},
              'boat': {'state': 'stationary (no thrust); drifts freely with the waves', 'target_speed_mps': 0.0,
                       'heading_at_start_deg': 0.0},
-             'wind': {'mean_velocity_mps': 0.0, 'gusts': 0.0, 'note': 'vrx::USVWind in the world, mean 0 m/s'},
+             'wind': self.wind_meta(),
              'current': {'note': 'none (VRX has no current model in this world)'},
              'waves': meta.wave_summary(waves) if waves else None,
              'waves_keys_sent_by_world': sent,
@@ -319,6 +341,10 @@ def main():
     p.add_argument('--wave-period', type=float, default=None)
     p.add_argument('--wave-direction-deg', type=float, default=None,
                    help='where the waves travel to, from world +x (bow at start); 0 = following sea, 180 = head sea')
+    p.add_argument('--wind-speed', type=float, default=None, help='mean wind speed [m/s] (world file: 0)')
+    p.add_argument('--wind-direction-deg', type=float, default=None,
+                   help='where the wind blows to, from world +x (bow at start) (world file: 240)')
+    p.add_argument('--wind-gust', type=float, default=None, help='gust standard deviation [m/s] (world file: 0)')
     p.add_argument('--settle', type=float, default=5.0, help='sim seconds after the reset before recording')
     p.add_argument('--out-dir', default='')
     p.add_argument('--config', default='', help='recording.yaml (default: installed config)')

@@ -15,6 +15,7 @@ cd ~/vrx_ws && source /opt/ros/jazzy/setup.bash && source install/setup.bash    
 ros2 run ocean_sim2sim_recording record_run.py gain03_dir0 --arm fixed    --duration 900
 ros2 run ocean_sim2sim_recording record_run.py gain03_dir0 --arm scripted --seed 1 --duration 900
 #   파도: --wave-gain 0.3 --wave-period 5 --wave-direction-deg 45   (빈칸 = world 값: empty_ocean gain 0.3, period 5, 방향 0)
+#   바람: --wind-speed 5 --wind-direction-deg 90 --wind-gust 1     (빈칸 = world 값: 0 m/s; meta.json wind 에 실제 값, docs/waves.md 6)
 #   잔잔한 물: --world empty_ocean_calm
 
 # E2 (좌표계·부호, 잔잔한 물, 자체 sim)

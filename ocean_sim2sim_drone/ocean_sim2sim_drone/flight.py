@@ -4,7 +4,8 @@ from Pegasus Simulator QuadraticThrustCurve + LinearDrag + PX4 Gazebo motor_mode
   1. the omega command of the PREVIOUS step is applied now (one step delay), through the first-order motor lag
          omega += (omega_cmd - omega) (1 - exp(-dt / tau)),  tau = tau_up if omega_cmd > omega else tau_down
   2. thrust F_i = k omega_i^2 along the rotor axis at the rotor position
-     reaction torque sum(c omega_i^2 dir_i) about the body z axis, linear drag -R D R^T v at the body origin
+     reaction torque sum(c omega_i^2 dir_i) about the body z axis, linear drag -R D R^T (v - w) at the body origin
+     (w = wind velocity, world; 0 = still air as in Isaac Sim. Gazebo: the vrx::USVWind wind of the boat, gusts included)
   3. the new command (from PX4) is stored for the next step
 
 Values come from isaac_flight.yaml (exported from Isaac Sim: rotor positions / axes / directions, k, c, drag, PX4
@@ -61,8 +62,9 @@ class ThrustModel:
         self.omega_cmd[:] = 0.0
         self.forces = np.zeros(len(self.dir))
 
-    def step(self, dt, R, v):
-        """Apply the stored command (lag) and return the wrench (force, torque about the body origin), world frame."""
+    def step(self, dt, R, v, wind=None):
+        """Apply the stored command (lag) and return the wrench (force, torque about the body origin), world frame.
+        wind: wind velocity (world) [m/s]; the drag acts on the air-relative velocity v - wind (None = still air)."""
         if self.tau is None:
             self.omega = self.omega_cmd.copy()
         else:
@@ -71,7 +73,8 @@ class ThrustModel:
         F = self.forces = self.k * self.omega ** 2
         f_rot = (R @ self.axis.T).T * F[:, None]                     # world, per rotor
         r_rot = (R @ self.pos.T).T                                   # world offset from the body origin
-        force = f_rot.sum(axis=0) + R @ (-self.drag * (R.T @ v))
+        v_air = v if wind is None else v - wind
+        force = f_rot.sum(axis=0) + R @ (-self.drag * (R.T @ v_air))
         torque = np.cross(r_rot, f_rot).sum(axis=0) + float((self.c * self.omega ** 2 * self.dir).sum()) * R[:, 2]
         return force, torque
 
