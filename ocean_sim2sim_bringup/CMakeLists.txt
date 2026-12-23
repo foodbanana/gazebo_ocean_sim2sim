@@ -9,6 +9,7 @@ install(DIRECTORY
   DESTINATION share/${PROJECT_NAME})
 
 install(PROGRAMS
+  scripts/check_arm.py
   scripts/drive_test.py
   scripts/grasp_test.py
   scripts/grasp_demo.py

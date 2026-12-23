@@ -1,0 +1,84 @@
+<?xml version="1.0"?>
+<!--
+  Gazebo-only parts of the RB10-1300E + RH-P12-RN arm: wrist D456 color camera, finger friction, contact monitor.
+  Same structure as ur5_rh_p12_description/urdf/ur5_rh_p12.gazebo.xacro (topics, frames and rules unchanged).
+
+  Wrist camera = drone_grasp_rl assets/cameras.py D456 (factory calibration of serial 252122301126, 2026-12-22):
+    640 x 480 rgb8, 30 Hz, fx 386.4129, fy 386.0544, cx 325.2080, cy 242.7554, clip 0.01 ~ 20 m, no distortion
+    (the real color distortion, about 5 px at the corners, is not modelled there either).
+    Isaac renders square pixels from fx (fy ~ fx): fy = fx here as well, as for the UR5 D435i.
+    topics /cam/wrist/color/image_raw and /cam/wrist/color/camera_info, frame_id wrist_camera_color_optical_frame.
+  The sensor is attached to wrist_camera_color_frame (x forward, z up = Gazebo camera axes; added by
+  scripts/import_assembly.py at the optical frame origin). horizontal_fov = 2 atan(320 / fx) = 1.3843 rad (79.3 deg);
+  the intrinsics below override the projection.
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:arg name="wrist_camera_update_rate" default="30"/>
+
+  <!-- Finger friction: same input as Isaac (static 0.6, docs/grasp.md), same as the UR5 arm -->
+  <xacro:arg name="gripper_friction" default="0.6"/>
+  <xacro:macro name="rb10_rh_p12_finger_friction" params="link">
+    <gazebo reference="${link}">
+      <mu1>$(arg gripper_friction)</mu1>
+      <mu2>$(arg gripper_friction)</mu2>
+    </gazebo>
+  </xacro:macro>
+  <xacro:rb10_rh_p12_finger_friction link="rh_p12_rn_r1"/>
+  <xacro:rb10_rh_p12_finger_friction link="rh_p12_rn_r2"/>
+  <xacro:rb10_rh_p12_finger_friction link="rh_p12_rn_l1"/>
+  <xacro:rb10_rh_p12_finger_friction link="rh_p12_rn_l2"/>
+
+  <gazebo reference="wrist_camera_color_frame">
+    <sensor name="wrist_camera_color" type="camera">
+      <always_on>true</always_on>
+      <update_rate>$(arg wrist_camera_update_rate)</update_rate>
+      <visualize>false</visualize>
+      <topic>/cam/wrist/color/image_raw</topic>
+      <gz_frame_id>wrist_camera_color_optical_frame</gz_frame_id>
+      <camera name="wrist_camera_color">
+        <camera_info_topic>/cam/wrist/color/camera_info</camera_info_topic>
+        <horizontal_fov>1.3843</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.01</near>
+          <far>20.0</far>
+        </clip>
+        <lens>
+          <!-- pinhole (the SDF default type is stereographic) -->
+          <type>gnomonical</type>
+          <scale_to_hfov>false</scale_to_hfov>
+          <intrinsics>
+            <fx>386.4129</fx>
+            <fy>386.4129</fy>
+            <cx>325.2080</cx>
+            <cy>242.7554</cy>
+            <s>0</s>
+          </intrinsics>
+        </lens>
+      </camera>
+    </sensor>
+  </gazebo>
+
+  <!-- Contact monitor (ocean_sim2sim_gz_plugins ContactMonitor, docs/interface.md "보호 정지"), as for the UR5.
+       SDF link names of this arm after URDF -> SDF fixed-joint lumping: link1 .. link6 (link6 carries tcp, tool_flange,
+       wrist_mount, gripper_bracket, rh_p12_rn_base and wrist_camera), rh_p12_rn_l1, _l2, _r1, _r2. link0 (arm base) is
+       welded to the boat and lumped into the boat link (environment). contact_monitor_topic empty = no monitor. -->
+  <xacro:arg name="contact_monitor_topic" default="/sim/robot_contacts"/>
+  <xacro:arg name="contact_monitor_drone_regex" default="drone"/>
+  <xacro:if value="${'$(arg contact_monitor_topic)' != ''}">
+    <gazebo>
+      <plugin filename="OceanSim2simContactMonitor" name="ocean_sim2sim::ContactMonitor">
+        <robot_link_regex>link[1-6]|rh_p12_rn_[lr][12]</robot_link_regex>
+        <drone_model_regex>$(arg contact_monitor_drone_regex)</drone_model_regex>
+        <topic>$(arg contact_monitor_topic)</topic>
+        <min_force>0.01</min_force>
+      </plugin>
+    </gazebo>
+  </xacro:if>
+
+</robot>

@@ -1,6 +1,7 @@
 # Ocean + WAM-V with an arm on the deck + ros2_control, in one command.
 #
 #   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py
+#   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=rb10      # RB10-1300E + RH-P12-RN + D456 instead of the UR5
 #   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py xacro_args:="kinematics_params:=/path/to/calib.yaml"
 #
 # Steps:
@@ -37,6 +38,28 @@ from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+# Arm presets (arm:=...): description package + its files, and the interface config. ur5 = the defaults of
+# wamv_with_arm.urdf.xacro (no xacro args). Another arm: a description package like these + an interface config.
+ARMS = {
+    'ur5': {'pkg': 'ur5_rh_p12_description', 'xacro': None, 'interface': 'ur5_rh_p12_interface.yaml'},
+    'rb10': {'pkg': 'rb10_1300e_rh_p12_description', 'interface': 'rb10_1300e_rh_p12_interface.yaml',
+             'xacro': {'arm_xacro': 'urdf/rb10_1300e_rh_p12_d456.urdf.xacro', 'arm_root_link': 'link0',
+                       'arm_ros2_control_xacro': 'urdf/rb10_1300e_rh_p12.ros2_control.xacro',
+                       'arm_controllers_yaml': 'config/ros2_controllers.yaml',
+                       'arm_gazebo_xacro': 'urdf/rb10_1300e_rh_p12.gazebo.xacro'}},
+}
+
+
+def arm_preset(name):
+    """(xacro args, interface config, bridge config) of an arm preset."""
+    if name not in ARMS:
+        raise RuntimeError(f"arm must be one of {sorted(ARMS)}: {name}")
+    a = ARMS[name]
+    share = get_package_share_directory(a['pkg'])
+    xargs = [f"{k}:={v if k == 'arm_root_link' else os.path.join(share, v)}" for k, v in (a['xacro'] or {}).items()]
+    iface = os.path.join(get_package_share_directory('ocean_sim2sim_interface'), 'config', a['interface'])
+    return xargs, iface, os.path.join(share, 'config', 'gz_bridge.yaml')
 
 
 def launch(context, *args, **kwargs):
@@ -76,8 +99,13 @@ def launch(context, *args, **kwargs):
     if aux and headless:
         raise RuntimeError('aux_views:=true needs the GUI (headless:=False)')
 
+    # arm preset; interface_config / bridge_config / xacro_args given on the command line win
+    arm_xargs, iface_default, bridge_default = arm_preset(arg('arm'))
+    interface_config = arg('interface_config') or iface_default
+    bridge_config = arg('bridge_config') or bridge_default
+
     # 1. one URDF for everything
-    xacro_cmd = (['xacro', arg('xacro_file')] + shlex.split(arg('xacro_args'))
+    xacro_cmd = (['xacro', arg('xacro_file')] + arm_xargs + shlex.split(arg('xacro_args'))
                  + (['aux_views:=true', f"aux_views_rate:={arg('aux_views_rate')}"] if aux else [])
                  + ([f'ground_truth_topic:={GROUND_TRUTH_GZ}'] if ground_truth else []))
     urdf = subprocess.run(xacro_cmd, check=True, capture_output=True, text=True).stdout
@@ -126,7 +154,7 @@ def launch(context, *args, **kwargs):
         package='ocean_sim2sim_interface',
         executable='interface_node',
         output='screen',
-        parameters=[arg('interface_config')])
+        parameters=[interface_config])
     stop_on_interface_exit = RegisterEventHandler(OnProcessExit(
         target_action=interface,
         on_exit=[EmitEvent(event=Shutdown(reason='ocean_sim2sim_interface exited'))]))
@@ -160,7 +188,7 @@ def launch(context, *args, **kwargs):
         executable='parameter_bridge',
         name='arm_sensor_bridge',
         output='screen',
-        parameters=[{'config_file': arg('bridge_config'), 'use_sim_time': True}])
+        parameters=[{'config_file': bridge_config, 'use_sim_time': True}])
 
     # 7. episode scene: drone + /sim/drone_kill, /sim/reset
     world = os.path.basename(os.path.splitext(arg('world'))[0])
@@ -190,7 +218,7 @@ def launch(context, *args, **kwargs):
         package='ocean_sim2sim_interface',
         executable='scene_node',
         output='screen',
-        parameters=[arg('interface_config'), {'world': world, 'drone_mode': arg('drone_mode'),
+        parameters=[interface_config, {'world': world, 'drone_mode': arg('drone_mode'),
                                               'drone_motion': arg('drone_motion'), 'hover_preset': arg('hover_preset'),
                                               'follow_mode': arg('follow_mode'), 'tag_observe': cam and not follow,
                                               **({'drone_sdf': drone_sdf_path} if drone_sdf_path else {})}])
@@ -255,14 +283,13 @@ def _windy(world, speed, gust):
 def generate_launch_description():
     default_xacro = os.path.join(
         get_package_share_directory('ocean_sim2sim_description'), 'urdf', 'wamv_with_arm.urdf.xacro')
-    default_iface = os.path.join(
-        get_package_share_directory('ocean_sim2sim_interface'), 'config', 'ur5_rh_p12_interface.yaml')
     args = [
         ('world', 'empty_ocean', 'Gazebo world name'),
-        ('interface_config', default_iface, 'ocean_sim2sim_interface parameters (arm joints, gripper)'),
-        ('bridge_config',
-         os.path.join(get_package_share_directory('ur5_rh_p12_description'), 'config', 'gz_bridge.yaml'),
-         'ros_gz_bridge config for the arm sensors'),
+        ('arm', 'ur5', 'arm on the deck: ur5 (UR5 + RH-P12-RN + D435i) or rb10 (RB10-1300E + wrist mount v2 + RH-P12-RN '
+                       '+ D456, rb10_1300e_rh_p12_description). Sets the arm xacro args, interface_config and '
+                       'bridge_config (each can still be given)'),
+        ('interface_config', '', 'ocean_sim2sim_interface parameters (arm joints, gripper, scene); empty = of the arm'),
+        ('bridge_config', '', 'ros_gz_bridge config for the arm sensors; empty = of the arm'),
         ('xacro_file', default_xacro, 'Boat + arm description'),
         ('xacro_args', '', 'Extra xacro args, e.g. "arm_mount_rpy:=\'0 0 1.57\'"'),
         ('headless', 'False', 'True to run without GUI'),

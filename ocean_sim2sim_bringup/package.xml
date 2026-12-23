@@ -11,6 +11,7 @@
 
   <exec_depend>ocean_sim2sim_gazebo</exec_depend>
   <exec_depend>ocean_sim2sim_description</exec_depend>
+  <exec_depend>rb10_1300e_rh_p12_description</exec_depend>  <!-- arm:=rb10 (wamv_arm.launch.py) -->
   <exec_depend>xacro</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>controller_manager</exec_depend>

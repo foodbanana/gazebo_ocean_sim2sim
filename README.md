@@ -123,10 +123,11 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `aux_views` | (empty = on with the GUI) | operator views `Side view` / `Top view` docked in the GUI (cameras on the robot base, Isaac Sim aux viewports; not recorded). `false` = off ([`docs/teleop.md`](docs/teleop.md)) |
 | `aux_views_rate` | `15` | aux view camera rate [Hz] |
 | `px4_dir` | `~/PX4-Autopilot` | PX4-Autopilot v1.16.0 directory (built with `make px4_sitl_default none`) |
+| `arm` | `ur5` | arm preset: `ur5` (UR5 + RH-P12-RN + D435i) or `rb10` (RB10-1300E + mount v2 + RH-P12-RN + D456, [`docs/rb10.md`](docs/rb10.md)); sets the arm xacro args, `interface_config` and `bridge_config` |
 | `xacro_file` | `ocean_sim2sim_description/urdf/wamv_with_arm.urdf.xacro` | boat + arm description |
 | `xacro_args` | (empty) | extra xacro args (table below), e.g. `xacro_args:="collision_meshes:=convex"` |
-| `interface_config` | `ocean_sim2sim_interface/config/ur5_rh_p12_interface.yaml` | interface / scene node parameters (joints, gripper, protective stop, drone targets, reset) |
-| `bridge_config` | `ur5_rh_p12_description/config/gz_bridge.yaml` | `ros_gz_bridge` config for the arm sensors (wrist camera) |
+| `interface_config` | (empty = of the `arm`: `ocean_sim2sim_interface/config/ur5_rh_p12_interface.yaml`, `rb10_1300e_rh_p12_interface.yaml`) | interface / scene node parameters (joints, gripper, protective stop, drone targets, reset) |
+| `bridge_config` | (empty = of the `arm`: `<arm package>/config/gz_bridge.yaml`) | `ros_gz_bridge` config for the arm sensors (wrist camera) |
 
 Useful `xacro_args` (boat: `wamv_with_arm.urdf.xacro`, arm: `ur5_rh_p12_d435i.urdf.xacro`; xacro args are global):
 
@@ -229,13 +230,14 @@ slower simulation there. Waves and wind are set in `ocean_sim2sim_gazebo/worlds/
 
 ## Tools
 
-Run with the main launch up (except `regression.py`, which starts its own). Reports go to `~/ocean_sim2sim_reports/` (`--report-dir`).
+Run with the main launch up (except `regression.py` and `check_arm.py`, which start their own). Reports go to `~/ocean_sim2sim_reports/` (`--report-dir`).
 
 | Command | What it does | Doc |
 |---|---|---|
 | `ros2 run ocean_sim2sim_bringup drive_test.py [--tests hold interp a c step gripper]` | arm / gripper response (overshoot, settling, latency) through `/joint_command` | [`docs/gain_tuning.md`](docs/gain_tuning.md) |
 | `ros2 run ocean_sim2sim_bringup grasp_test.py --tests E G3 G1 G4 H` | gripper force / friction tests (calm world): empty close, pull-out force, hold | [`docs/grasp.md`](docs/grasp.md) |
 | `ros2 run ocean_sim2sim_bringup grasp_demo.py --case all` | scripted drone grasp (success, offset_y, offset_x, empty, miss) + judge, calm world | [`docs/grasp_demo.md`](docs/grasp_demo.md) |
+| `ros2 run ocean_sim2sim_bringup check_arm.py [--arm rb10\|ur5]` | arm assembly check (Gazebo version of the Isaac `check_arm_assembly.py`): poses, sag, step, gripper, camera, boat trim (own headless sim) | [`docs/rb10.md`](docs/rb10.md) 5 |
 | `ros2 run ocean_sim2sim_bringup regression.py [--quick] [--only grip,pstop,demo,waves]` | one-command regression suite (own headless bringups, ~10 min, `--quick` ~5 min); exit code 0 = all PASS | [`docs/regression.md`](docs/regression.md) |
 | `ros2 run ocean_sim2sim_policy policy_client_node.py --reset --episodes 5 --duration 30` | policy client only (same CLI as the Isaac Sim client, no judge) | [`docs/policy.md`](docs/policy.md) |
 | `ros2 run ocean_sim2sim_policy fake_policy_server.py [--delay 0.18]` | fake openpi server (constant action chunks) to test the plumbing without a model | [`docs/policy.md`](docs/policy.md) |
@@ -291,10 +293,11 @@ Without the devices: `ros2 run ocean_sim2sim_teleop check_xr_teleop.py` (scripte
 
 | Package | Contents |
 |---|---|
-| `ocean_sim2sim_bringup` | `wamv_arm.launch.py` (ocean + WAM-V with the arm + controllers + interface + scene + PX4 bridge), test tools `drive_test.py`, `grasp_test.py`, `grasp_demo.py`, `regression.py` and their configs |
+| `ocean_sim2sim_bringup` | `wamv_arm.launch.py` (ocean + WAM-V with the arm + controllers + interface + scene + PX4 bridge), test tools `drive_test.py`, `grasp_test.py`, `grasp_demo.py`, `regression.py`, `check_arm.py` and their configs |
 | `ocean_sim2sim_gazebo` | worlds `empty_ocean` / `empty_ocean_calm` (VRX Coast Waves only, no terrain, DART + Bullet), `empty_ocean.launch.py`, the drone model `iris_075` (Isaac Sim drone: Iris scaled 0.75, 0.8 kg) and its build / export scripts |
 | `ocean_sim2sim_description` | WAM-V (VRX hull, hydrodynamics, 2 aft thrusters, IMU) with a pluggable robot arm on the deck |
 | `ur5_rh_p12_description` | UR5 (CB3) + ROBOTIS RH-P12-RN(A) gripper + RealSense D435i wrist camera as one URDF, its `ros2_control` / Gazebo xacros, controller and bridge configs, Isaac Sim convex collision hulls |
+| `rb10_1300e_rh_p12_description` | RB10-1300E + wrist mount v2 + RH-P12-RN(A) + RealSense D456 (`arm:=rb10`), generated from the drone_grasp_rl asset by `scripts/import_assembly.py`, its `ros2_control` / Gazebo xacros, controller and bridge configs ([`docs/rb10.md`](docs/rb10.md)) |
 | `ocean_sim2sim_interface` | `interface_node`: real-robot / Isaac Sim topics on top of ros2_control (`/joint_command`, `/gripper/*`, `/joint_states`, `/protective_stop`); `scene_node`: the drone episode (`/sim/reset`, `/sim/drone_kill`, `/base/odom`); grasp judge, kinematics, observation helpers |
 | `ocean_sim2sim_drone` | PX4 SITL drone: `DroneLockstep` Gazebo system (C++), `px4_bridge_node.py` (MAVLink HIL lockstep, virtual sensors, thrust model, Offboard commander, ported from the Isaac Sim / Pegasus code), `drone_cmd.py` CLI |
 | `ocean_sim2sim_gz_plugins` | Gazebo systems `ContactMonitor` (per-link contact forces of the arm for the protective stop, [`docs/interface.md`](docs/interface.md) 8) and `GroundTruthPublisher` (pose and body-frame velocity of one link every physics step) |
@@ -326,6 +329,7 @@ Arm control: `gz_ros2_control` with `joint_trajectory_controller` (position) for
 | [`docs/interface.md`](docs/interface.md) | ROS 2 topics shared with the real robot / Isaac Sim, interface node, protective stop |
 | [`docs/ros2_control.md`](docs/ros2_control.md) | controllers, launch, swapping the arm |
 | [`docs/gain_tuning.md`](docs/gain_tuning.md) | position gain choice and overshoot (study notes, `drive_test.py`) |
+| [`docs/rb10.md`](docs/rb10.md) | RB10-1300E arm: import from drone_grasp_rl, start pose, `check_arm.py` results vs Isaac Sim |
 | [`docs/wrist_camera.md`](docs/wrist_camera.md) | D435i wrist camera: topics, intrinsics, frame timing |
 | [`docs/grasp.md`](docs/grasp.md) | gripper force / friction / collision shapes vs Isaac Sim (`grasp_test.py`) |
 | [`docs/scene.md`](docs/scene.md) | episode scene: drone model, drone positions, `/sim/reset`, `/sim/drone_kill` |
@@ -354,6 +358,9 @@ Same inputs as Isaac Sim; these result differences are kept and recorded, not tu
   ([`docs/drone_px4.md`](docs/drone_px4.md) 7, 8). Bullet is kept by decision (FCL / DART detectors were worse elsewhere).
 - **Boat drift**: the boat drifts with the waves, so the distance to the world-fixed drone changes during an episode.
   Kept on purpose ([`docs/waves.md`](docs/waves.md) 5).
+- **RB10 joint control** (`arm:=rb10`): position interface as the UR5, not the Isaac joint PD: no sag (Isaac <= 0.057 deg),
+  step settle 0.121 s through the interface (Isaac <= 0.075 s at the joint); self collision on (Isaac off)
+  ([`docs/rb10.md`](docs/rb10.md) 4, 5).
 - **Boat IMU**: VRX IMU sensor next to the robot base (100 Hz, noise) vs Isaac Sim `/base/imu` (120 Hz, no noise)
   ([`docs/drone_px4.md`](docs/drone_px4.md) 5).
 
@@ -368,6 +375,9 @@ This repository: **Apache-2.0** (see [`LICENSE`](LICENSE)). Third-party parts ke
 | PX4 Iris meshes (`ocean_sim2sim_gazebo/models/iris_075/meshes/iris.stl`, `iris_prop_*.dae`): PX4 Gazebo-classic Iris (Lorenz Meier, Thomas Gubler) | BSD (PX4 BSD-3-Clause) | `ocean_sim2sim_gazebo/models/iris_075/LICENSE_PX4`, `README.md` |
 | UR5 convex collision hulls (`ur5_rh_p12_description/meshes/collision_convex/ur5/`), made from `ur_description` meshes | BSD-3-Clause | `ur5_rh_p12_description/meshes/collision_convex/ur5/LICENSE_ur_description` |
 | Gripper xacro and meshes (`ur5_rh_p12_description/urdf/rh_p12_rn_a.urdf.xacro`, `ur5_rh_p12_description/meshes/rh_p12_rn_a/`, and their convex hulls), from [ROBOTIS-GIT/open_manipulator](https://github.com/ROBOTIS-GIT/open_manipulator) | Apache-2.0 | `ur5_rh_p12_description/meshes/rh_p12_rn_a/LICENSE_open_manipulator` |
+| RB10-1300E meshes (`rb10_1300e_rh_p12_description/meshes/rb10_1300e/`), from `rbpodo_description` (Rainbow Robotics `rbpodo_ros2`) via drone_grasp_rl | Apache-2.0 | `rb10_1300e_rh_p12_description/meshes/rb10_1300e/LICENSES/` |
+| Gripper meshes for the RB10 (`rb10_1300e_rh_p12_description/meshes/rh_p12_rn_a/`), ROBOTIS open_manipulator via drone_grasp_rl | Apache-2.0 | `rb10_1300e_rh_p12_description/meshes/rh_p12_rn_a/LICENSES/` |
+| D455 / D456 camera mesh (`rb10_1300e_rh_p12_description/meshes/realsense/`), from `realsense2_description` 4.58.4 | Apache-2.0 | `rb10_1300e_rh_p12_description/meshes/realsense/LICENSES/` |
 
 The UR5 visual meshes, the D435i model and the WAM-V are not copied: they come from the installed `ur_description`,
 `realsense2_description` and VRX packages.

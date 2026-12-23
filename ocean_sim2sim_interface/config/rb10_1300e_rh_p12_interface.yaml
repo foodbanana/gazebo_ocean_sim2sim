@@ -1,0 +1,126 @@
+# ocean_sim2sim_interface settings for RB10-1300E + RH-P12-RN (rb10_1300e_rh_p12_description, launch arm:=rb10).
+# Same as ur5_rh_p12_interface.yaml (topics, loop, gripper, protective stop rules and thresholds) except the arm joint
+# names, the SDF link names of the contact monitor, the robot base link and the start pose (marked RB10 below).
+ocean_sim2sim_interface:
+  ros__parameters:
+    use_sim_time: true
+    publish_queue_sec: 3.0             # RELIABLE queue depth = this x topic rate (Isaac Sim: 3 s)
+    physics_hz: 240.0                  # Gazebo physics rate (empty_ocean.sdf), must be a multiple of loop_hz
+    # Loop = Isaac Sim app loop (one render, 30 Hz): gripper states, then commands, once per loop tick.
+    loop_tick_topic: /cam/wrist/color/camera_info   # tick on every wrist camera frame (same stamps as the images).
+                                                    #   "" = no camera: tick every physics_hz / loop_hz steps
+    loop_hz: 30.0                      # loop rate without a camera (and queue depth of the gripper topics)
+    commands_on_loop: true             # true = apply /joint_command, /gripper/command once per loop (last wins), like
+                                       #   Isaac Sim (up to 33 ms wait). false = apply on arrival
+    state_topic: /joint_state_broadcaster/joint_states   # all joints (arm + fingers), every physics step
+
+    arm:
+      joints: [base, shoulder, elbow, wrist1, wrist2, wrist3]   # RB10 (Control Box J0 .. J5)
+      joint_command_topic: /joint_command
+      trajectory_topic: /arm_controller/joint_trajectory
+      command_interp_time: 0.033333    # [s] linear interpolation to each new command (Isaac Sim ArmBridge)
+
+    gripper:
+      joint: rh_r1_joint
+      name: rh_p12_rn                  # JointState name on /gripper/joint_states, /gripper/target
+      raw_max: 1150.0                  # raw 0 (open) ~ 1150 (closed), real gripper node
+      upper: 1.13514578304             # [rad] rh_r1_joint at raw_max (URDF limit)
+      profile_velocity: 0.516          # [rad/s] = 1.1351 rad / 2.2 s (real close / open ~2.2 s)
+      command_margin: 0.001            # [rad] Gazebo only: keep the joint target this far inside the limits
+                                       #   (a joint driven exactly onto its limit gets stuck in DART)
+      command_topic: /gripper/command
+      joint_states_topic: /gripper/joint_states
+      target_topic: /gripper/target
+      trajectory_topic: /gripper_controller/joint_trajectory
+
+    # UR-style protective stop (docs/interface.md 8). Same rules and thresholds as Isaac Sim
+    # (data_collection_ur5_gripper isaacsim/config/ros2_iface.yaml protective_stop, isaacsim/scripts/protective_stop.py,
+    # docs/PLAN.md 3-7). Checked on every physics step; any limit exceeded -> the arm is held at its measured position,
+    # /joint_command is ignored (gripper still works), /protective_stop (std_msgs/Bool) true on every loop tick.
+    # Cleared only by /sim/reset (interface hold true at its start).
+    protective_stop:
+      enabled: true
+      mode: "on"                       # "on" = stop | "measure" = never stop, log maxima only (Isaac --protective-stop measure)
+      topic: /protective_stop
+      contacts_topic: /sim/robot_contacts                    # ContactMonitor plugin (rb10_1300e_rh_p12.gazebo.xacro) via ros_gz_bridge
+      controller_state_topic: /arm_controller/controller_state   # JTC: error = interpolated target - measured
+      contact_force_n: 150.0           # [N] link contact force (Isaac: UR example force limit 150 N).
+                                       #   Non-finger links: all contacts (boat, drone, robot itself) = total_N.
+                                       #   Finger links: environment only (env_N: boat + anything not the drone), so
+                                       #   squeezing the drone or the fingers touching each other never trips it.
+                                       #   Gazebo: sum of contact-pair force magnitudes (>= the PhysX net force of Isaac
+                                       #   when forces from several sides cancel; equal with one touching pair)
+      tracking_error_deg: 5.0          # [deg] |interpolated target - measured| of an arm joint (Isaac: UR value not
+                                       #   published; normal max measured in Isaac 2.9 deg near max speed, table hit 47.7)
+      joint_speed_dps: 200.0           # [deg/s] arm joint speed from joint angle differences (Isaac: above the drive
+                                       #   max speed 180 deg/s = URDF pi rad/s, so only an impact exceeds it)
+      finger_links: [rh_p12_rn_r1, rh_p12_rn_r2, rh_p12_rn_l1, rh_p12_rn_l2]   # Isaac finger_links (revolute: same SDF names)
+      # SDF link names the ContactMonitor reports (RB10: after URDF -> SDF fixed-joint lumping link6 carries the tool
+      # flange, wrist mount, gripper bracket, gripper base and wrist camera; the arm base link0 is part of the boat link).
+      # Must match robot_link_regex of the plugin (a contact on another link is an error).
+      robot_links: [link1, link2, link3, link4, link5, link6,
+                    rh_p12_rn_l1, rh_p12_rn_l2, rh_p12_rn_r1, rh_p12_rn_r2]
+      contact_max_age: 0.05            # [s sim] warn when a joint state comes with no contact message this recent
+
+# Episode scene (scene_node): the drone to grasp. RB10: same drone region as the UR5 (drone_targets_base, the grasp
+# region of drone_grasp_rl: x 0.45 - 0.65, z 0.70 - 0.80 from the arm base); drone_pos_base = its centre, 0.15 m above
+# the TCP of the start pose below. Provisional (2026-12-23): the start pose of an RB10 task is not decided yet.
+ocean_sim2sim_scene:
+  ros__parameters:
+    use_sim_time: true
+    boat_model: wamv
+    boat_link: wamv/base_link
+    robot_base_link: link0             # RB10 arm root link (base mount face, x forward); drone positions in its level frame
+    drone_pos_base: [0.55, 0.0, 0.75]  # [m] robot base frame (x forward, y left, z up), level (RB10)
+    spawn_delay: 3.0                   # [s sim] wait for the boat to settle after start
+    base_average: 5.0                  # [s sim] average the robot base pose over this (about one wave period, 5 s)
+                                       #   before placing the drone: the drone is world-fixed, the boat moves
+
+    # /sim/reset (Isaac Sim sim_reset + scene_drone.yaml)
+    arm_joints: [base, shoulder, elbow, wrist1, wrist2, wrist3]
+    # RB10: gripper up under the drone, TCP (0.55, 0, 0.60) in the arm base frame, tool z up
+    #   = [16.5, 5.42, 136.44, -51.76, -90, -163.5] deg. Same TCP pose (and wrist camera view) as the drone_grasp_rl
+    #   handoff example [16.5, 23.1, 111.8, -224.8, 90, 16.5] deg, other IK solution (wrist flipped): in the example the
+    #   wrist camera box and the mount plate are inside the link3 collision mesh (Isaac runs the RB10 without self
+    #   collision; here 7 - 28 kN link6/link3 at rest -> protective stop). This one: >= 23 mm between non-adjacent links,
+    #   no arm part in the wrist image, forearm 0.31 m from the drone centre (example 0.18 m).
+    init_pose: [0.28798, 0.09454, 2.38141, -0.90340, -1.57080, -2.85361]   # [rad]
+    # after a protective stop the arm goes here first, then to init_pose (the scene default is the UR5 home):
+    # RB10 straight up, clear of the deck, the drone region and the AprilTag post on the way to / from init_pose
+    reset_escape_pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    gripper_joint: rh_r1_joint
+    gripper_open: 0.001                # [rad] reset opens to here (exactly 0 = on the limit: stuck in DART)
+    reset_arm_time: 2.0                # [s sim] arm to init_pose, gripper open (smooth: no joint teleport from ROS)
+    seed: -1                           # -1 = start time (different every session). Same seed = same drone sequence
+    drone_offset: 0.03                 # [m] uniform +- per axis around the chosen point (Isaac Sim reset.drone_offset)
+    use_drone_targets: true            # true: points below, shuffled, one round at a time (Isaac Sim --drone-targets)
+                                       # false: drone_pos_base
+    # Isaac Sim drone_targets_base (robot base frame [m]): name = base cm, e.g. x45_y-20_z70 = (0.45, -0.20, 0.70)
+    drone_target_names: [x45_y-20_z70, x45_y-10_z70, x45_y+00_z70, x45_y+10_z70, x45_y+20_z70, x55_y-20_z70, x55_y-10_z70, x55_y+00_z70, x55_y+10_z70, x55_y+20_z70, x65_y-20_z70, x65_y-10_z70, x65_y+00_z70, x65_y+10_z70, x65_y+20_z70, x45_y-20_z80, x45_y-10_z80, x45_y+00_z80, x45_y+10_z80, x45_y+20_z80, x55_y-20_z80, x55_y-10_z80, x55_y+00_z80, x55_y+10_z80, x55_y+20_z80]
+    drone_targets_base: [
+      0.45, -0.20, 0.70,   # x45_y-20_z70
+      0.45, -0.10, 0.70,   # x45_y-10_z70
+      0.45, 0.00, 0.70,   # x45_y+00_z70
+      0.45, 0.10, 0.70,   # x45_y+10_z70
+      0.45, 0.20, 0.70,   # x45_y+20_z70
+      0.55, -0.20, 0.70,   # x55_y-20_z70
+      0.55, -0.10, 0.70,   # x55_y-10_z70
+      0.55, 0.00, 0.70,   # x55_y+00_z70
+      0.55, 0.10, 0.70,   # x55_y+10_z70
+      0.55, 0.20, 0.70,   # x55_y+20_z70
+      0.65, -0.20, 0.70,   # x65_y-20_z70
+      0.65, -0.10, 0.70,   # x65_y-10_z70
+      0.65, 0.00, 0.70,   # x65_y+00_z70
+      0.65, 0.10, 0.70,   # x65_y+10_z70
+      0.65, 0.20, 0.70,   # x65_y+20_z70
+      0.45, -0.20, 0.80,   # x45_y-20_z80
+      0.45, -0.10, 0.80,   # x45_y-10_z80
+      0.45, 0.00, 0.80,   # x45_y+00_z80
+      0.45, 0.10, 0.80,   # x45_y+10_z80
+      0.45, 0.20, 0.80,   # x45_y+20_z80
+      0.55, -0.20, 0.80,   # x55_y-20_z80
+      0.55, -0.10, 0.80,   # x55_y-10_z80
+      0.55, 0.00, 0.80,   # x55_y+00_z80
+      0.55, 0.10, 0.80,   # x55_y+10_z80
+      0.55, 0.20, 0.80,   # x55_y+20_z80
+    ]
