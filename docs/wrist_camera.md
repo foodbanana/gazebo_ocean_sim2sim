@@ -15,7 +15,7 @@
 | `/cam/wrist/color/camera_info` | sensor_msgs/CameraInfo | K = [618.551, 0, 332.276; 0, 618.551, 239.381; 0, 0, 1], plumb_bob, D = 0 |
 
 ```bash
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5
 ros2 run rqt_image_view rqt_image_view /cam/wrist/color/image_raw
 ```
 

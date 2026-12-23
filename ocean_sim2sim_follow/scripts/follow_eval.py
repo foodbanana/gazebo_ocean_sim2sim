@@ -410,7 +410,8 @@ class Run:
 
     def launch_args(self):
         a = self.a
-        la = {'world': a.world, 'headless': 'true', 'aux_views': 'false', 'prop_spin': 'false',
+        # UR5: robot_mount below and the results in docs/tag_follow.md are for it (the launch default is the RB10)
+        la = {'arm': 'ur5', 'world': a.world, 'headless': 'true', 'aux_views': 'false', 'prop_spin': 'false',
               'drone_mode': a.drone_mode}
         if a.drone_mode == 'px4':
             la['drone_motion'] = a.drone_motion

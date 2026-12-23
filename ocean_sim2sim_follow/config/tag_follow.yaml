@@ -26,6 +26,9 @@ camera:
   image_topic: /drone/camera/image_raw
   info_topic: /drone/camera/camera_info
   frame_id: drone_camera_optical_frame
+  visual: true                   # show a camera body on the drone (box 30 x 30 x 24 mm + lens, visual only: no mass,
+                                 #   no collision, behind the optical centre). Isaac Sim's drone has none: it shows in
+                                 #   the wrist camera image when the drone camera is on
 
 tag:
   family: tag36h11

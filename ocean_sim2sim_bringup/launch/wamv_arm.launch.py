@@ -1,8 +1,8 @@
 # Ocean + WAM-V with an arm on the deck + ros2_control, in one command.
 #
-#   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py
-#   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=rb10      # RB10-1300E + RH-P12-RN + D456 instead of the UR5
-#   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py xacro_args:="kinematics_params:=/path/to/calib.yaml"
+#   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py               # RB10-1300E + RH-P12-RN + D456 (default arm)
+#   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5      # UR5 + RH-P12-RN + D435i
+#   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5 xacro_args:="kinematics_params:=/path/to/calib.yaml"
 #
 # Steps:
 #   1. xacro -> one URDF file (used for both Gazebo spawn and robot_state_publisher)
@@ -39,8 +39,8 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-# Arm presets (arm:=...): description package + its files, and the interface config. ur5 = the defaults of
-# wamv_with_arm.urdf.xacro (no xacro args). Another arm: a description package like these + an interface config.
+# Arm presets (arm:=..., default rb10): description package + its files, and the interface config. ur5 = the defaults
+# of wamv_with_arm.urdf.xacro (no xacro args). Another arm: a description package like these + an interface config.
 ARMS = {
     'ur5': {'pkg': 'ur5_rh_p12_description', 'xacro': None, 'interface': 'ur5_rh_p12_interface.yaml'},
     'rb10': {'pkg': 'rb10_1300e_rh_p12_description', 'interface': 'rb10_1300e_rh_p12_interface.yaml',
@@ -285,9 +285,9 @@ def generate_launch_description():
         get_package_share_directory('ocean_sim2sim_description'), 'urdf', 'wamv_with_arm.urdf.xacro')
     args = [
         ('world', 'empty_ocean', 'Gazebo world name'),
-        ('arm', 'ur5', 'arm on the deck: ur5 (UR5 + RH-P12-RN + D435i) or rb10 (RB10-1300E + wrist mount v2 + RH-P12-RN '
-                       '+ D456, rb10_1300e_rh_p12_description). Sets the arm xacro args, interface_config and '
-                       'bridge_config (each can still be given)'),
+        ('arm', 'rb10', 'arm on the deck: rb10 (RB10-1300E + wrist mount v2 + RH-P12-RN + D456, '
+                        'rb10_1300e_rh_p12_description) or ur5 (UR5 + RH-P12-RN + D435i). Sets the arm xacro '
+                        'args, interface_config and bridge_config (each can still be given)'),
         ('interface_config', '', 'ocean_sim2sim_interface parameters (arm joints, gripper, scene); empty = of the arm'),
         ('bridge_config', '', 'ros_gz_bridge config for the arm sensors; empty = of the arm'),
         ('xacro_file', default_xacro, 'Boat + arm description'),

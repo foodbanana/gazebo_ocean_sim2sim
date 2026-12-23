@@ -2,7 +2,7 @@
 """Drive tests for the arm and gripper in Gazebo through the Isaac Sim / real-robot interface
 (/joint_command, /gripper/command). Sim time. See docs/gain_tuning.md and docs/interface.md.
 
-Run while `ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py` is up:
+Run while `ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5` is up (UR5 joints):
 
     ros2 run ocean_sim2sim_bringup drive_test.py                 # all tests
     ros2 run ocean_sim2sim_bringup drive_test.py --tests a c     # only test A and C

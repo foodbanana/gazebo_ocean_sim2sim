@@ -99,6 +99,8 @@ ros2 run ocean_sim2sim_follow check_follow.py                                   
   도달 범위 구석 (x 0.45, z 0.70) 에서 드론이 크게 기울면 태그가 영상 가장자리로 나갈 수 있다
 
 태그 판: [`apriltag.md`](apriltag.md). 카메라: `tag_follow.yaml` camera (드론 몸체 앞 (0.12, 0, −0.03), 앞으로 30°, 640 × 480, 100°, 30 Hz, 화소 잡음 0.007).
+짐벌 없이 드론 몸체에 고정. 겉모양: 30 × 30 × 24 mm 상자 + 렌즈 (`camera.visual`, visual 만 있어 질량·충돌 없음,
+광학 중심 뒤에 있어 자기 영상에는 안 보임). Isaac Sim 드론에는 없으므로 드론 카메라를 켜면 손목 영상의 드론 모습이 조금 다르다.
 
 ## 4. 바람과 PX4 (요약)
 

@@ -81,9 +81,9 @@ ocean_sim2sim_scene:
     # RB10: gripper up under the drone, TCP (0.55, 0, 0.60) in the arm base frame, tool z up
     #   = [16.5, 5.42, 136.44, -51.76, -90, -163.5] deg. Same TCP pose (and wrist camera view) as the drone_grasp_rl
     #   handoff example [16.5, 23.1, 111.8, -224.8, 90, 16.5] deg, other IK solution (wrist flipped): in the example the
-    #   wrist camera box and the mount plate are inside the link3 collision mesh (Isaac runs the RB10 without self
-    #   collision; here 7 - 28 kN link6/link3 at rest -> protective stop). This one: >= 23 mm between non-adjacent links,
-    #   no arm part in the wrist image, forearm 0.31 m from the drone centre (example 0.18 m).
+    #   wrist camera box and the mount plate are inside the link3 collision mesh (7 - 28 kN link6/link3 at rest ->
+    #   protective stop). This one: >= 23 mm between non-adjacent links, no arm part in the wrist image, forearm 0.31 m
+    #   from the drone centre (example 0.18 m). drone_grasp_rl uses it too since 2026-12-23 (handoff 4, self collision on).
     init_pose: [0.28798, 0.09454, 2.38141, -0.90340, -1.57080, -2.85361]   # [rad]
     # after a protective stop the arm goes here first, then to init_pose (the scene default is the UR5 home):
     # RB10 straight up, clear of the deck, the drone region and the AprilTag post on the way to / from init_pose

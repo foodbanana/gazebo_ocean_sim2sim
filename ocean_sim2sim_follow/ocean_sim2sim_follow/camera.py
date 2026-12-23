@@ -91,8 +91,44 @@ def sensor_sdf(cam, name='tag_camera'):
 '''
 
 
+def rpy_of(R):
+    """(roll, pitch, yaw) of R = Rz(yaw) Ry(pitch) Rx(roll) (SDF / URDF convention)."""
+    return (math.atan2(R[2, 1], R[2, 2]), math.atan2(-R[2, 0], math.hypot(R[2, 1], R[2, 2])),
+            math.atan2(R[1, 0], R[0, 0]))
+
+
+# camera body look (visual only): small box behind the lens, lens cylinder ending at the optical centre
+CAMERA_BOX = (0.030, 0.030, 0.024)      # [m] along the optical axis, sideways, up (sensor frame)
+LENS = (0.0085, 0.008)                  # [m] radius, length
+
+
+def visual_sdf(cam, name='tag_camera'):
+    """<visual> elements that show the camera on the drone link (no collision, no inertial: the drone mass and
+    contacts stay as they are). All geometry is behind the optical centre, so the camera does not see it."""
+    _, pitch, yaw = sensor_rpy(cam)
+    R_s = rot_z(yaw) @ rot_y(pitch)
+    t_s = np.asarray(cam['xyz'], dtype=float)
+    parts = [('body', np.array([-(LENS[1] + CAMERA_BOX[0] / 2), 0.0, 0.0]), np.eye(3),
+              f'<box><size>{CAMERA_BOX[0]} {CAMERA_BOX[1]} {CAMERA_BOX[2]}</size></box>', '0.15 0.15 0.17 1'),
+             ('lens', np.array([-LENS[1] / 2, 0.0, 0.0]), rot_y(math.pi / 2),   # cylinder axis z -> optical axis x
+              f'<cylinder><radius>{LENS[0]}</radius><length>{LENS[1]}</length></cylinder>', '0.02 0.02 0.03 1')]
+    out = ['      <!-- tag follow camera body (visual only, config/tag_follow.yaml camera.visual) -->']
+    for part, p_local, R_local, geom, rgba in parts:
+        p = t_s + R_s @ p_local
+        r, pi, yw = rpy_of(R_s @ R_local)
+        out += [f'      <visual name="{name}_{part}">',
+                f'        <pose>{p[0]:.6f} {p[1]:.6f} {p[2]:.6f} {r:.6f} {pi:.6f} {yw:.6f}</pose>',
+                f'        <geometry>{geom}</geometry>',
+                f'        <material><ambient>{rgba}</ambient><diffuse>{rgba}</diffuse>'
+                '<specular>0.3 0.3 0.3 1</specular></material>',
+                '        <cast_shadows>false</cast_shadows>',
+                '      </visual>']
+    return '\n' + '\n'.join(out) + '\n'
+
+
 def add_to_model(model_sdf, cam, name='tag_camera'):
-    """Drone model SDF text with the camera sensor inside link cam['link'] (before its </link>)."""
+    """Drone model SDF text with the camera sensor (and its visual body unless camera.visual is false) inside link
+    cam['link'] (before its </link>)."""
     link = cam.get('link', 'body')
     start = model_sdf.find(f'<link name="{link}">')
     if start < 0:
@@ -100,7 +136,8 @@ def add_to_model(model_sdf, cam, name='tag_camera'):
     end = model_sdf.find('</link>', start)
     if end < 0:
         raise RuntimeError(f'drone model link {link}: no </link>')
-    return model_sdf[:end] + sensor_sdf(cam, name) + '    ' + model_sdf[end:]
+    vis = visual_sdf(cam, name) if cam.get('visual', True) else ''
+    return model_sdf[:end] + sensor_sdf(cam, name) + vis + '    ' + model_sdf[end:]
 
 
 def tag_in_world(p_body, R_body, R_opt_tag, t_opt_tag, cam):

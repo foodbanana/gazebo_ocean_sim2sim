@@ -10,7 +10,7 @@ Isaac Sim `data_collection_ur5_gripper` `isaacsim/scripts/grasp_demo.py` + `gras
 ## 1. 실행
 
 ```bash
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py world:=empty_ocean_calm
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5 world:=empty_ocean_calm
 ros2 run ocean_sim2sim_bringup grasp_demo.py --case all        # success offset_y offset_x empty miss
 ```
 

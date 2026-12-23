@@ -7,7 +7,7 @@ control_hz, IK done here), /gripper/command, /sim/drone_kill, /sim/reset. The ju
 /drone/odometry (drone body pose) and /drone/contacts (finger forces).
 
 Run (calm water first):
-    ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py world:=empty_ocean_calm
+    ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5 world:=empty_ocean_calm   # UR5 joints / robot_mount
     ros2 run ocean_sim2sim_bringup grasp_demo.py --case all
 Each case starts with /sim/reset with the drone at drone_pos_base (Isaac Sim default drone position; drone targets and
 offset are switched off for the demo, --drone targets keeps the scene's shuffled targets).

@@ -69,7 +69,7 @@ Gazebo (DART + Bullet) 에 같은 볼록 형상을 넣어 비교했더니 (3 장
 ## 2. 시험
 
 ```bash
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py world:=empty_ocean_calm   # 파도 0 + ApplyLinkWrench
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5 world:=empty_ocean_calm   # 파도 0 + ApplyLinkWrench
 ros2 run ocean_sim2sim_bringup grasp_test.py --tests E G3 G1 G4
 ```
 

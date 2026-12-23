@@ -5,7 +5,7 @@
   RB10-1300E (E model, temporary for the lab's RB10-1300 N arm) + wrist mount v2 + gripper bracket + RH-P12-RN(A)
   + RealSense D456 wrist camera. Source (single source of truth): drone_grasp_rl
     src/drone_grasp_rl/assets/data/source/rb10_1300e_rh_p12_d456/urdf/rb10_1300e_rh_p12_d456.urdf
-    feat/grasp-task @ 2f86173, sha256 757165316519da78, imported 2026-12-23
+    feat/grasp-task @ 76431ec, sha256 757165316519da78, imported 2026-12-23
   Total mass 37.7497 kg. Root link link0 (base mount face, z = 0, x = forward), not welded to the world.
   Arm joints base, shoulder, elbow, wrist1, wrist2, wrist3; gripper rh_r1_joint + mimics rh_r2, rh_l1, rh_l2.
 

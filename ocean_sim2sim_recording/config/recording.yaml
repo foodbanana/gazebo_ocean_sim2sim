@@ -10,7 +10,7 @@ launch:
   package: ocean_sim2sim_bringup
   file: wamv_arm.launch.py
   # no drone (predictor data only), boat ground truth every physics step, no GUI
-  args: {headless: 'true', drone_mode: none, ground_truth: 'true'}
+  args: {headless: 'true', drone_mode: none, ground_truth: 'true', arm: ur5}   # arm motion below = UR5 joints / robot_mount
   ready_log: scene ready without a drone
   ready_timeout_s: 240
   shutdown_timeout_s: 30

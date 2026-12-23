@@ -15,7 +15,7 @@ WAM-V 위 UR5 를 Gazebo 에서 위치 제어할 때 **응답 속도(게인)를 
 
 ```bash
 # 터미널 1
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5
 # 터미널 2
 ros2 run ocean_sim2sim_bringup drive_test.py                                   # 전체 (약 1 분 30 초)
 ros2 run ocean_sim2sim_bringup drive_test.py --tests a c                       # 시험 A, C 만

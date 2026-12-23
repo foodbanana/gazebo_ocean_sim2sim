@@ -10,7 +10,7 @@
 launch:
   package: ocean_sim2sim_bringup
   file: wamv_arm.launch.py
-  common_args: {headless: 'True'}
+  common_args: {headless: 'True', arm: ur5}   # the checks and expected values are for the UR5
   ready_timeout_s: 300          # wall: 4 active controllers + scene ready log line
   controllers_active: 4         # joint_state_broadcaster, arm_state_broadcaster, arm_controller, gripper_controller
   shutdown_timeout_s: 30

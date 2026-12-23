@@ -22,7 +22,7 @@
 #
 #   Gazebo note: the boat floats, so TCP checks use the robot base frame (FK of /joint_states), as the node does.
 #   Run (sim first; calm water keeps the base still enough for the mm checks):
-#       ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py world:=empty_ocean_calm      # other terminal
+#       ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5 world:=empty_ocean_calm   # other terminal (UR5)
 #       ros2 run ocean_sim2sim_teleop check_xr_teleop.py
 #   Result: console + ~/.ros/ocean_sim2sim_teleop/check_xr_teleop_<time>.txt. Any FAIL -> exit code 1
 #

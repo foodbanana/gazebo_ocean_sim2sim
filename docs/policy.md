@@ -63,7 +63,7 @@ sim 은 텔레옵·정책 누가 명령을 보내는지 모른다 (`/joint_comma
 # 모든 터미널: cd ~/vrx_ws && source /opt/ros/jazzy/setup.bash && source .venv/bin/activate && source install/setup.bash
 
 # [A] 터미널 1: Gazebo (PX4 드론, 기본 파도). 잔잔한 물: world:=empty_ocean_calm
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5
 
 # [C] 터미널 2: 정책 서버 (~/openpi, uv 환경. 이 레포 밖). "server listening on 0.0.0.0:8000" 까지
 cd ~/openpi && XLA_PYTHON_CLIENT_PREALLOCATE=false uv run scripts/serve_policy.py policy:checkpoint \

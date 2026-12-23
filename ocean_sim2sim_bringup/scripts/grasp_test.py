@@ -3,7 +3,7 @@
 (data_collection_ur5_gripper isaacsim/scripts/grasp_tests.py, docs/PLAN.md 1-6). See docs/grasp.md.
 
 Run with the calm test world (no waves, ApplyLinkWrench):
-    ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py world:=empty_ocean_calm
+    ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5 world:=empty_ocean_calm   # UR5 joints / robot_mount
     ros2 run ocean_sim2sim_bringup grasp_test.py --tests E G3
 
 Tests (arm in the home pose, tool pointing down):

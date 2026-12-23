@@ -89,8 +89,9 @@ Remove the venv by deleting `~/vrx_ws/.venv` (nothing else is installed). Leave 
 ## Run
 
 ```bash
-# ocean + WAM-V + UR5 / RH-P12-RN / D435i + controllers + interface + PX4 drone (all defaults)
+# ocean + WAM-V + RB10-1300E / RH-P12-RN / D456 + controllers + interface + PX4 drone (all defaults)
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5                  # UR5 / RH-P12-RN / D435i (the UR5 test tools below)
 
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py world:=empty_ocean_calm   # no waves (tests, grasp demo)
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_mode:=fixed         # no PX4 / venv needed: drone held on a world anchor
@@ -123,13 +124,14 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `aux_views` | (empty = on with the GUI) | operator views `Side view` / `Top view` docked in the GUI (cameras on the robot base, Isaac Sim aux viewports; not recorded). `false` = off ([`docs/teleop.md`](docs/teleop.md)) |
 | `aux_views_rate` | `15` | aux view camera rate [Hz] |
 | `px4_dir` | `~/PX4-Autopilot` | PX4-Autopilot v1.16.0 directory (built with `make px4_sitl_default none`) |
-| `arm` | `ur5` | arm preset: `ur5` (UR5 + RH-P12-RN + D435i) or `rb10` (RB10-1300E + mount v2 + RH-P12-RN + D456, [`docs/rb10.md`](docs/rb10.md)); sets the arm xacro args, `interface_config` and `bridge_config` |
+| `arm` | `rb10` | arm preset: `rb10` (RB10-1300E + mount v2 + RH-P12-RN + D456, [`docs/rb10.md`](docs/rb10.md)) or `ur5` (UR5 + RH-P12-RN + D435i); sets the arm xacro args, `interface_config` and `bridge_config` |
 | `xacro_file` | `ocean_sim2sim_description/urdf/wamv_with_arm.urdf.xacro` | boat + arm description |
 | `xacro_args` | (empty) | extra xacro args (table below), e.g. `xacro_args:="collision_meshes:=convex"` |
 | `interface_config` | (empty = of the `arm`: `ocean_sim2sim_interface/config/ur5_rh_p12_interface.yaml`, `rb10_1300e_rh_p12_interface.yaml`) | interface / scene node parameters (joints, gripper, protective stop, drone targets, reset) |
 | `bridge_config` | (empty = of the `arm`: `<arm package>/config/gz_bridge.yaml`) | `ros_gz_bridge` config for the arm sensors (wrist camera) |
 
-Useful `xacro_args` (boat: `wamv_with_arm.urdf.xacro`, arm: `ur5_rh_p12_d435i.urdf.xacro`; xacro args are global):
+Useful `xacro_args` (boat: `wamv_with_arm.urdf.xacro`, UR5 arm: `ur5_rh_p12_d435i.urdf.xacro`; xacro args are global;
+`collision_meshes`, `kinematics_params` and `mount_variant` are UR5 only):
 
 | xacro arg | Default | Meaning |
 |---|---|---|
@@ -231,6 +233,9 @@ slower simulation there. Waves and wind are set in `ocean_sim2sim_gazebo/worlds/
 ## Tools
 
 Run with the main launch up (except `regression.py` and `check_arm.py`, which start their own). Reports go to `~/ocean_sim2sim_reports/` (`--report-dir`).
+`drive_test.py`, `grasp_test.py`, `grasp_demo.py`, the policy client and the XR teleop are for the UR5 (joint names,
+`robot_mount`, the UR5 policy): launch with `arm:=ur5`. `regression.py`, `record_run.py` and `follow_eval.py` start
+their own sim with `arm:=ur5` (their expected values are for the UR5).
 
 | Command | What it does | Doc |
 |---|---|---|
@@ -254,8 +259,8 @@ The policy server runs outside this repository, e.g. in an openpi checkout with 
 (`XLA_PYTHON_CLIENT_PREALLOCATE=false` keeps JAX from taking 75 % of the GPU up front):
 
 ```bash
-# terminal 1: Gazebo stack
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py
+# terminal 1: Gazebo stack (the policy is a UR5 policy)
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5
 # terminal 2: policy server (in the openpi checkout), wait for "server listening on 0.0.0.0:8000"
 XLA_PYTHON_CLIENT_PREALLOCATE=false uv run scripts/serve_policy.py policy:checkpoint \
   --policy.config=<train config> --policy.dir=<checkpoint dir>
@@ -359,7 +364,8 @@ Same inputs as Isaac Sim; these result differences are kept and recorded, not tu
 - **Boat drift**: the boat drifts with the waves, so the distance to the world-fixed drone changes during an episode.
   Kept on purpose ([`docs/waves.md`](docs/waves.md) 5).
 - **RB10 joint control** (`arm:=rb10`): position interface as the UR5, not the Isaac joint PD: no sag (Isaac <= 0.057 deg),
-  step settle 0.121 s through the interface (Isaac <= 0.075 s at the joint); self collision on (Isaac off)
+  step settle 0.121 s through the interface (Isaac <= 0.075 s at the joint); empty full close 65.0 deg (Isaac 64.1 - 64.3,
+  fingers touch)
   ([`docs/rb10.md`](docs/rb10.md) 4, 5).
 - **Boat IMU**: VRX IMU sensor next to the robot base (100 Hz, noise) vs Isaac Sim `/base/imu` (120 Hz, no noise)
   ([`docs/drone_px4.md`](docs/drone_px4.md) 5).

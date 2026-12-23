@@ -66,9 +66,9 @@ uv run --extra isaacsim python scripts/convert_assets.py --assets rb10_1300e
 ```
 
 writes `assets/data/robots/rb10_1300e/rb10_1300e/rb10_1300e.usda` (committed, Git LFS) with the same options as
-the other robots (no fixed-joint merging, no collision from visuals, convex-hull colliders, no self collision, base
-not fixed at import; position drives with zero gains, the gains come from `assets/arms.py`). The `.dae` visuals keep
-their materials.
+the other robots (no fixed-joint merging, no collision from visuals, convex-hull colliders, no self collision in the
+USD (`assets/arms.py` turns it on), base not fixed at import; position drives with zero gains, the gains come from
+`assets/arms.py`). The `.dae` visuals keep their materials.
 
 Checks: `scripts/check_arm.py` (names, mass, limits, forward kinematics vs this URDF, gravity sag, step response,
 jitter, speed limit) on PhysX and Newton. Gains: `scripts/compute_arm_gains.py`.
