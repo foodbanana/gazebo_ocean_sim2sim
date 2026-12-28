@@ -347,7 +347,7 @@ ros2 run ocean_sim2sim_rl rl_eval --n 29 --points x55_y+00_z85,...,x110_y+00_z75
 |---|---|---|---|
 | B: outside the box, reachable, seen at the start | 14 (5-22 cm from the box) | **14/14** | 7/14 (5 `drone_pushed_closing`, 1 `failed:missed`, 1 `failed:opened`) |
 | C: above the filter box (TCP limit z 1.00) | 6 (z 1.05-1.08) | 0/6 | 0/6 |
-| D: not seen at the start | 9 | 4/9 | 3/9 |
+| D: not seen at the start | 9 | 4/9 (5/9 without the tag collision) | 3/9 |
 
 - **B**: the policy generalizes to 22 cm outside its training box with the model input. The ArUco failures are the same
   early close as in group A (section 8).
@@ -363,7 +363,10 @@ ros2 run ocean_sim2sim_rl rl_eval --n 29 --points x55_y+00_z85,...,x110_y+00_z75
     AprilTag plate** on the bow (`apriltag_xyz` 0.90, 0, 1.70 in `wamv/base_link` = 0.90, 0, 0.40 in the arm base:
     0.25 m plate, 0.40 m stand), 1.0-2.0 kN of `env_N` contact (checked by replaying `x80` with `/sim/robot_contacts`).
     The plate lies inside the filter box (bottom front corner). Isaac v2 has no tag, so the policy never learned to
-    avoid it. The TCP went down to z 0.47-0.60, under the start pose.
+    avoid it. The TCP went down to z 0.47-0.60, under the start pose. **Since then the tag has no collision by default**
+    (`apriltag_collision`, docs/apriltag.md; it is still seen by the drone camera). Re-run without it: `x80` model
+    success (5.0 s), ArUco time-out; `x95` (outside the filter box, x > 0.90) time-out with both. No protective stop, so
+    group D becomes 5/9 (model) and 3/9 (ArUco).
   - `x55_y±60_z75`, `x110_y+00_z75` and `x95_y+00_z75` with ArUco: time-out. Without a measurement the TCP does not
     search; it drifts down to the filter floor (z 0.40, near x 0.67, y -0.3).
 

@@ -84,7 +84,8 @@
        start pose; not seen by the wrist camera (it looks up at the drone). Until 2026-12-23 flat on the deck at
        (-0.45, 0) behind the robot base: a rear-looking drone camera had the arm in its line of sight, and a flat tag
        ahead (0.78, 0) was hidden by the gripper of the start pose. Plate 0.25 m (tag 0.20 m black square), 3 mm,
-       collision on, mass unknown (1e-5 kg). apriltag_stand:=0 = flat on the deck (set apriltag_xyz z 1.30).
+       collision off (apriltag_collision:=true = on; off since 2026-12-28: not in the Isaac training scene, the wrist
+       hit it), mass unknown (1e-5 kg). apriltag_stand:=0 = flat on the deck (set apriltag_xyz z 1.30).
        apriltag:=false = none.
        Other id N: make it with scripts/make_apriltag.py (option id), then apriltag_file:=tag36h11_0000N ===== -->
   <xacro:arg name="apriltag" default="true"/>
@@ -95,11 +96,13 @@
   <xacro:arg name="apriltag_stand" default="0.40"/>
   <xacro:arg name="apriltag_yaw" default="0"/>
   <xacro:arg name="apriltag_mass" default="1e-5"/>
+  <xacro:arg name="apriltag_collision" default="false"/>
   <xacro:if value="$(arg apriltag)">
     <xacro:include filename="$(find ocean_sim2sim_description)/urdf/apriltag.xacro"/>
     <xacro:apriltag_plate parent="${namespace}/base_link" file="$(arg apriltag_file)" tag_size="$(arg apriltag_size)"
                           thickness="$(arg apriltag_thickness)" xyz="$(arg apriltag_xyz)" yaw="$(arg apriltag_yaw)"
-                          mass="$(arg apriltag_mass)" stand="$(arg apriltag_stand)"/>
+                          mass="$(arg apriltag_mass)" stand="$(arg apriltag_stand)"
+                          collision="$(arg apriltag_collision)"/>
   </xacro:if>
 
   <!-- ===== operator views (GUI only, not recorded): Side / Top cameras on the arm root link, as Isaac Sim aux viewports.

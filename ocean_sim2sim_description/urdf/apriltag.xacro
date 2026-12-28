@@ -6,7 +6,9 @@
   Plate = mesh meshes/apriltag/<file>.obj (unit box, tag texture on top, white sides; scripts/make_apriltag.py),
   scaled to the plate size: 10 x 10 cells = white quiet zone 1 + black square 8 (= tag size of AprilTag detectors,
   apriltag_ros "size") + white quiet zone 1  ->  plate edge = tag_size x 10 / 8.
-  Collision on (a real plate on the deck: the drone can land on it, the arm touches it like any deck object).
+  Collision off by default (2026-12-28): the Isaac training scene has no tag, so the policy never learned to avoid it
+  (the wrist hit the plate when the drone was low ahead, docs/rl_policy.md 10); collision:=true makes it a solid plate
+  (the drone can land on it, the arm touches it like any deck object).
   Mass: unknown -> 1e-5 kg (a URDF link needs a mass; lumped into the hull link, no effect on the boat).
 
   Args (in the parent link frame, normally ${namespace}/base_link; deck top at z 1.30):
@@ -14,10 +16,11 @@
     xyz (centre of the plate bottom), yaw [rad] (0: image top = +x / bow), mass [kg],
     stand [m]: height of a post under the plate centre (0 = none, the plate lies on the deck: xyz z = deck top).
       The post (square, 0.03 m, white) is part of the plate link (visual + collision, no extra mass).
+    collision: true / false, for the plate and the post.
   Tag frame for detectors: centre of the top face, z up (= parent +z), x towards the image top.
 -->
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
-  <xacro:macro name="apriltag_plate" params="parent file tag_size thickness xyz yaw mass stand:=0">
+  <xacro:macro name="apriltag_plate" params="parent file tag_size thickness xyz yaw mass stand:=0 collision:=false">
     <xacro:property name="edge" value="${tag_size * 10.0 / 8.0}"/>
     <link name="apriltag">
       <inertial>
@@ -33,12 +36,14 @@
           <mesh filename="package://ocean_sim2sim_description/meshes/apriltag/${file}.obj" scale="${edge} ${edge} ${thickness}"/>
         </geometry>
       </visual>
-      <collision>
-        <origin xyz="0 0 ${thickness / 2}" rpy="0 0 0"/>
-        <geometry>
-          <box size="${edge} ${edge} ${thickness}"/>
-        </geometry>
-      </collision>
+      <xacro:if value="${collision}">
+        <collision>
+          <origin xyz="0 0 ${thickness / 2}" rpy="0 0 0"/>
+          <geometry>
+            <box size="${edge} ${edge} ${thickness}"/>
+          </geometry>
+        </collision>
+      </xacro:if>
       <xacro:if value="${stand > 0}">
         <visual>
           <origin xyz="0 0 ${-stand / 2}" rpy="0 0 0"/>
@@ -49,12 +54,14 @@
             <color rgba="0.9 0.9 0.9 1"/>
           </material>
         </visual>
-        <collision>
-          <origin xyz="0 0 ${-stand / 2}" rpy="0 0 0"/>
-          <geometry>
-            <box size="0.03 0.03 ${stand}"/>
-          </geometry>
-        </collision>
+        <xacro:if value="${collision}">
+          <collision>
+            <origin xyz="0 0 ${-stand / 2}" rpy="0 0 0"/>
+            <geometry>
+              <box size="0.03 0.03 ${stand}"/>
+            </geometry>
+          </collision>
+        </xacro:if>
       </xacro:if>
     </link>
     <joint name="apriltag_joint" type="fixed">

@@ -150,7 +150,7 @@ Useful `xacro_args` (boat: `wamv_with_arm.urdf.xacro`, UR5 arm: `ur5_rh_p12_d435
 | `gripper_friction` | `0.6` | finger friction coefficient |
 | `kinematics_params` | `ur_description` UR5 default | UR calibration file of your robot |
 | `mount_variant` | `t10` | wrist camera mount (`t10` / `t7` / `t0` = camera tilt 10 / 7 / 0 deg) |
-| `apriltag` | `true` | AprilTag plate on a 0.40 m post at the front edge of the deck (tag36h11 id 0, 0.20 m tag, 3 mm, collision on; `apriltag_size`, `apriltag_xyz`, `apriltag_stand`, `apriltag_file`, ... [`docs/apriltag.md`](docs/apriltag.md)). `false` = none |
+| `apriltag` | `true` | AprilTag plate on a 0.40 m post at the front edge of the deck (tag36h11 id 0, 0.20 m tag, 3 mm, collision off: not in the Isaac training scene, `apriltag_collision:=true` = on; `apriltag_size`, `apriltag_xyz`, `apriltag_stand`, `apriltag_file`, ... [`docs/apriltag.md`](docs/apriltag.md)). `false` = none |
 | `gripper_yaw` | `1.5708` | gripper rotation about the tool axis |
 | `wrist_camera_update_rate` | `30` | wrist camera rate [Hz] |
 | `arm_xacro` / `arm_root_link` | UR5 + RH-P12-RN + D435i / `robot_mount` | arm to mount and its root link ([below](#boat-with-an-arm)) |
