@@ -433,3 +433,17 @@ borderline as the one L1 failure at gain 0.3, not a sign of a worse tilt (the ti
 **Conclusion:** with the Gazebo IMU instead of the Isaac sensor models, t9 grasps as well as before (29/30). The
 deployable input (`L2_deploy`) needs nothing from the ground truth. Its weak part is the heave, about 70 % off on 5 s
 waves; this comes from the L2 filter design (the same in Isaac), and t9 does not seem to need a better heave here.
+
+### Both deployable inputs together (`L2_deploy` + ArUco)
+
+The combination that needs nothing from the ground truth (base from the IMU, drone from the wrist image), as on the
+real robot. Group A placements 0-9, PX4 static hover, same placements and seeds as sections 7, 8:
+
+| waves | `L2_deploy` + ArUco | `L2_deploy` + model | ArUco with L2 / L1 / L1_truth (section 8) |
+|---|---|---|---|
+| calm | 6/10 (3 `drone_pushed_closing`, 1 `failed:slip`) | 10/10 | 7 / 9 / 7 of 10 |
+| gain 0.3 | 8/10 (2 `drone_pushed_closing`) | 10/10 | 6 / 6 / 7 of 10 |
+
+The deployable base input changes nothing for the ArUco input either: 14/20, inside the spread of the other base
+inputs (6-9 of 10). With the model drone input it is 20/20. The ArUco drone input (finger occlusion, early close) stays
+the limit for t9.
