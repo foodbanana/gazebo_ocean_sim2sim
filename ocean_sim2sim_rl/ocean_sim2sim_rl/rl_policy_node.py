@@ -32,6 +32,7 @@ Services:   /rl/start (std_srvs/Trigger): start an episode at the next tick (aft
 import json
 import math
 import os
+import queue
 import time
 from collections import deque
 from pathlib import Path
@@ -50,13 +51,14 @@ from std_srvs.srv import Trigger
 
 from ament_index_python.packages import get_package_share_directory
 from ocean_sim2sim_interface.drone_positions import marker_from_sdf
+from ocean_sim2sim_interface.keys import KeyReader
 from ocean_sim2sim_interface.kinematics import Chain
 from sensor_msgs.msg import CameraInfo, Image, Imu
 
 from . import measure, rot
 from .aruco import ArucoDrone, corner_rectangle_check
 from .base_imu import ImuBaseEstimator, fixed_transform
-from .agent import BASE_LEVELS, DRONE_SOURCES, Agent
+from .agent import BASE_LEVELS, DRONE_SOURCES, Agent, default_joint_pos
 from .control import kinematics
 from .episode import PHASE_NAMES, RobotBodies, State
 from .offline_scenario import scripted_action
@@ -152,6 +154,9 @@ class RlPolicyNode(Node):
         self.imu_ki = float(p('imu_ki', 0.0625).value)
         self.imu_est = None
         self.imu_buf = deque(maxlen=2000)
+        self.keys = bool(p('keys', True).value)         # keys in this terminal (s start, x stop, b / m inputs, i, h)
+        self.start_tol = math.radians(float(p('start_pose_tolerance_deg', 3.0).value))
+        self.last_result = None
         if self.test_action not in ('', 'zero', 'scripted'):
             raise RuntimeError(f'test_action must be empty, zero or scripted: {self.test_action}')
         if not ck_path:
@@ -204,6 +209,11 @@ class RlPolicyNode(Node):
         self.episode_pub = self.create_publisher(String, '/rl/episode', latched)
         self.create_service(Trigger, '/rl/start', self._on_start)
         self.create_service(Trigger, '/rl/stop', self._on_stop)
+        self.key_q = queue.SimpleQueue()
+        self.key_reader = KeyReader(self.key_q.put) if self.keys else None
+        if self.key_reader is not None and self.key_reader.start():
+            self.create_timer(0.05, self._on_keys)       # keys handled in the executor thread
+            self._say(KEY_HELP)
         self.get_logger().info(f'base input {self.base_level}, drone input {self.drone_source}, seed {self.seed}, '
                                f'lead {self.lead_time * 1000:.1f} ms'
                                + (f', TEST ACTIONS {self.test_action} (not the actor)' if self.test_action else '')
@@ -633,6 +643,12 @@ class RlPolicyNode(Node):
                'wall_s': round(time.time() - ep['wall0'], 2), 'stats': dict(self.stats),
                'aruco': self._aruco_summary(ep['images']), 'drone_reference': ep.get('ref_source')}
         self.episode_pub.publish(String(data=json.dumps(res)))
+        self.last_result = res
+        if self.key_reader is not None and self.key_reader.old is not None:
+            j = res['judge']
+            self._say(f'===== episode {ep["index"]}: {"SUCCESS" if res["success"] else "FAILED"} {reasons} after '
+                      f'{res["duration_s"]} s (base {self.base_level}, drone {self.drone_source}); close '
+                      f'{j.get("dist_close")} m from the grasp point =====  -> scene terminal: r to reset')
         self.get_logger().info(f'episode {ep["index"]} end: {reasons} after {res["duration_s"]} s, judge '
                                f'{res["judge"]["phase"]}, min dist {res["min_dist"]} m, max tracking error '
                                f'{res["max_track_err_deg"]} deg, missed ticks {ep["missed"]}, tick {res["tick_ms"]} ms')
@@ -667,6 +683,25 @@ class RlPolicyNode(Node):
 
     # -- services ----------------------------------------------------------------------------------------------
     def _on_start(self, req, res):
+        res.success, res.message = self._request_start()
+        return res
+
+    def _arm_at_start(self):
+        """None if the measured arm joints are at the run's start pose (Isaac init_state = the scene's init_pose after
+        /sim/reset), else why not."""
+        if not self.joint_buf:
+            return 'no joint states yet'
+        q = np.asarray(self.joint_buf[-1][1])
+        err = np.abs(q - np.asarray(default_joint_pos(self.ck, self.joints)))
+        i = int(err.argmax())
+        if err[i] > self.start_tol:
+            return (f'the arm is not at the start pose ({self.joints[i]} {math.degrees(err[i]):.1f} deg off, '
+                    f'tolerance {math.degrees(self.start_tol):.0f}): reset the scene first (/sim/reset, key r in the '
+                    f'scene terminal)')
+        return None
+
+    def _request_start(self):
+        """Start an episode at the next tick (/rl/start, key s). Returns (ok, message)."""
         why = None
         if self.agent is None:
             why = 'no /robot_description yet'
@@ -680,6 +715,7 @@ class RlPolicyNode(Node):
             why = 'another node publishes /joint_command (a second policy or teleop node?)'
         elif not self.base_hist or (self.base_hist[-1][0] - self.base_hist[0][0]) / NS < self.rest_average:
             why = f'less than {self.rest_average} s of base poses for the rest frame'
+        why = why or self._arm_at_start()
         level = str(self.get_parameter('base_level').value)
         source = str(self.get_parameter('drone_source').value)
         why = why or self._check_inputs(level, source)
@@ -692,22 +728,74 @@ class RlPolicyNode(Node):
         if not why and source == 'aruco' and not self.aruco:
             why = f'drone_source aruco: no ArUco detector (no {self.camera_info_topic} yet, or no marker on the drone)'
         if why:
-            res.success, res.message = False, why
-            return res
+            return False, why
         if (level, source) != (self.base_level, self.drone_source):
             self.agent = self._agent(level, source)
             self.base_level, self.drone_source = level, source
             self.get_logger().info(f'inputs changed: base {level}, drone {source}')
         self.episode_seed = int(self.get_parameter('episode_seed').value)
         self.start_req = True
-        res.success, res.message = True, f'starting at the next tick (base {level}, drone {source})'
-        return res
+        return True, f'starting at the next tick (base {level}, drone {source})'
 
     def _on_stop(self, req, res):
         res.success = self.episode is not None
         self.stop_req = res.success
         res.message = 'stopping' if res.success else 'no episode running'
         return res
+
+    # -- keys (this terminal) ----------------------------------------------------------------------------------
+    @staticmethod
+    def _say(text):
+        print(f'\n{text}', flush=True)
+
+    def _on_keys(self):
+        while True:
+            try:
+                key = self.key_q.get_nowait()
+            except queue.Empty:
+                return
+            if key == 's':
+                ok, msg = self._request_start()
+                self._say(f'[START] {msg}' if ok else f'[START] refused: {msg}')
+            elif key == 'x':
+                ok = self.episode is not None
+                self.stop_req = ok
+                self._say('[STOP] stopping the episode (the arm stays where it is)' if ok else '[STOP] no episode running')
+            elif key == 'b':
+                self._cycle('base_level', list(BASE_LEVELS))
+            elif key == 'm':
+                self._cycle('drone_source', list(DRONE_SOURCES))
+            elif key == 'i':
+                self._info()
+            elif key in ('h', '?'):
+                self._say(KEY_HELP)
+
+    def _cycle(self, name, values):
+        cur = str(self.get_parameter(name).value)
+        new = values[(values.index(cur) + 1) % len(values)] if cur in values else values[0]
+        self.set_parameters([Parameter(name, value=new)])
+        self._say(f'[INPUT] {name}: {cur} -> {new} (from the next start)')
+
+    def _info(self):
+        r = self.last_result
+        lines = ['[STATE]',
+                 f'  checkpoint {self.ck.run_name}/{self.ck.path.name}',
+                 f'  next start: base {self.get_parameter("base_level").value}, drone '
+                 f'{self.get_parameter("drone_source").value}',
+                 '  episode: ' + ('running' if self.episode is not None else 'none'),
+                 '  arm: ' + (self._arm_at_start() or 'at the start pose'),
+                 '  IMU estimate: ' + ('none' if self.imu_est is None or self.imu_est.t is None else
+                                       'ready' if self.imu_est.ready else
+                                       f'settling ({self.imu_est.t - self.imu_est.t0:.0f} s)'),
+                 '  ArUco detector: ' + ('ready' if self.aruco else 'none'),
+                 '  last episode: ' + ('none' if r is None else
+                                       f'{r["episode"]} {r["reasons"]} after {r["duration_s"]} s (base {r["base_level"]}, '
+                                       f'drone {r["drone_source"]})')]
+        self._say('\n'.join(lines))
+
+
+KEY_HELP = ('[policy keys] s start the policy | x stop it | b base input (L2 -> L1 -> L1_truth -> L2_imu -> L2_deploy) | '
+            'm drone input (model / aruco) | i state | h help   (reset and drone motors off: in the scene terminal)')
 
 
 def main():
@@ -723,6 +811,8 @@ def main():
         pass
     finally:
         if node is not None:
+            if node.key_reader is not None:
+                node.key_reader.restore()     # the terminal back to normal (echo, line input)
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

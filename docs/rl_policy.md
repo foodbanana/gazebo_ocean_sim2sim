@@ -113,8 +113,39 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py ground_truth:=true arm_comm
 # terminal 2 (venv active): the policy node
 ros2 run ocean_sim2sim_rl rl_policy_node --ros-args -p checkpoint:=<run>/model_<n>.pt \
     -p base_level:=L2 -p drone_source:=model -p log_dir:=~/rl_runs/t9_L2
-# terminal 3: per episode, reset the scene, then start
+# then per episode: key r in terminal 1 (reset), key s in terminal 2 (start the policy), wait for the result line
+```
+
+The policy waits after a reset until it is started, for as long as you like (the boat moves on the waves, the drone
+hovers); the rest frame, the hover target and the IMU estimate are taken when it starts.
+
+**Keys** (no Enter; the Korean keyboard layout works too, as in `record_toggle.py`). Each terminal has the keys of its
+role:
+
+| terminal | key | action |
+|---|---|---|
+| 1 scene (`wamv_arm.launch.py`) | `r` | reset: arm to the start pose, drone flown to a new position, protective stop cleared. A running policy episode is stopped first (`/rl/stop`) |
+| | `k` | drone motors off (`/sim/drone_kill`) |
+| | `i` | scene state: last reset (drone group, point, yaw), PX4 (mode, armed, position, target), policy node up |
+| | `h` | help |
+| 2 policy (`rl_policy_node`) | `s` | start the policy (refused with the reason, e.g. when the arm is not at the start pose: reset first) |
+| | `x` | stop it (the arm stays where it is) |
+| | `b` | base input for the next start: L2 -> L1 -> L1_truth -> L2_imu -> L2_deploy |
+| | `m` | drone input for the next start: model / aruco |
+| | `i` | state: checkpoint, next inputs, episode, arm at the start pose, IMU estimate, ArUco detector, last result |
+| | `h` | help |
+
+Terminal 2 prints a result line at the end of each episode. Terminal 1's keys are read by the launch process (its
+children get no keyboard) with the launch's own ROS node; `keys:=false` turns them off. The node's keys:
+`-p keys:=false`. Without a keyboard (background runs, `rl_eval`) there are no keys. If a crash leaves a terminal
+without echo, type `stty sane`.
+
+Without keys (scripts), the same through the services:
+
+```bash
 ros2 service call /sim/reset std_srvs/srv/Trigger && ros2 service call /rl/start std_srvs/srv/Trigger
+ros2 service call /rl/stop std_srvs/srv/Trigger          # stop a running episode
+ros2 service call /sim/drone_kill std_srvs/srv/Trigger   # drone motors off
 ```
 
 ### Clock and timing
@@ -150,6 +181,8 @@ Other parameters:
 | `drone_model` | `spry_plus_aruco` | drone model whose SDF gives the marker frame (`aruco_0_frame`) |
 | `imu_topic`, `imu_link` | `/base/imu`, `wamv/imu_wamv_link` | boat IMU for `L2_imu` / `L2_deploy`; the link's pose in the arm base comes from the URDF |
 | `imu_kp`, `imu_ki` | 0.5, 0.0625 | tilt filter gains (accelerometer pull [1/s], gyro bias learning); `/rl/start` waits until the estimate has run 40 s |
+| `keys` | true | keys in this terminal (above); only with a keyboard |
+| `start_pose_tolerance_deg` | 3 | `/rl/start` (key s) is refused when an arm joint is farther than this from the run's start pose |
 | `log_dir` | '' | `episodes.jsonl` (one result per episode) and `episode_<n>_<base>_<drone>_seed<s>.pt` (per policy step: input, action, joints, commands, phase, distance, poses) |
 
 `/rl/start` is refused when there is no ground truth, the protective stop is on, the base history is shorter than

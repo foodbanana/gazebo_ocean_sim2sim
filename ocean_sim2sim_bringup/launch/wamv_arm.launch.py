@@ -27,6 +27,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 
 import yaml
@@ -322,6 +323,15 @@ def launch(context, *args, **kwargs):
             executable='tag_follow_node.py',
             output='screen',
             parameters=[{'config': follow_config}]))
+    # operator keys in this terminal (r reset, k drone motors off, i state; ocean_sim2sim_interface.scene_keys). The
+    # launch children get no keyboard, so the launch process reads them and uses its own ROS node for the services.
+    keys = arg('keys').lower()
+    if keys not in ('true', 'false'):
+        raise RuntimeError(f"keys must be true or false: {arg('keys')}")
+    if keys == 'true' and sys.stdin.isatty():
+        from launch_ros.ros_adapters import get_ros_node
+        from ocean_sim2sim_interface.scene_keys import SceneKeys
+        SceneKeys(get_ros_node(context)).start()
     return nodes
 
 
@@ -421,6 +431,9 @@ def generate_launch_description():
                           'docs/teleop.md'),
         ('aux_views_rate', '15', 'aux view camera rate [Hz]'),
         ('px4_dir', '~/PX4-Autopilot', 'PX4-Autopilot v1.16.0 directory (built: make px4_sitl_default none)'),
+        ('keys', 'true', 'keys in this terminal: r reset (stops a running RL policy first), k drone motors off, i scene '
+                         'state, h help (only when the terminal is a keyboard). The policy keys are in the rl_policy_node '
+                         'terminal. docs/rl_policy.md 5'),
     ]
     return LaunchDescription(
         [DeclareLaunchArgument(n, default_value=d, description=desc) for n, d, desc in args]
