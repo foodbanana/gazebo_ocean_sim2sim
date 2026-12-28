@@ -31,6 +31,12 @@ PX4 v1.16.0 실제 펌웨어가 드론을 날리고, MAVLink 연결·가상 센�
 `ocean_sim2sim_gazebo/models/iris_075/meshes/collision_isaac/isaac_flight.yaml` 하나를 Gazebo 모델·브리지·PX4 파라미터가 같이 쓴다.
 PX4 파라미터: `CA_ROTORi_PX/PY` = 로터 위치, `MC_ROLLRATE_K` 0.2456, `MC_PITCHRATE_K`·`MC_YAWRATE_K` 0.1484 (Isaac 로그와 같음).
 
+드론은 `drone:=` 로 고른다 (`iris` = 위 파일, `spry_plus` / `spry_plus_aruco` = 모델 폴더의 `flight.yaml`, [`spry_plus.md`](spry_plus.md)).
+비행 파일의 `px4.params` 가 가장 우선이다 (SPRY+: `MPC_THR_HOVER` 0.608, `MPC_TKO_RAMP_T` 0, `MC_YAWRATE_MAX` 30).
+`MC_*RATE_K` 는 drone_grasp_rl 식 (2026-12-28 옮김): (I / I_ref) / (토크 / 토크_ref), 토크 = 팔 × 호버 근처 모터 명령당 추력 변화
+`2 k ω_hover s` (yaw 는 반토크 `2 c ω_hover s`). 비행 파일에 `reference_hover_thrust_slope` / `reference_hover_moment_slope` 가 없으면
+(Iris) 1 로 두어 예전 식과 같다. 검사: `ros2 run ocean_sim2sim_drone check_px4.py` ([`spry_plus.md`](spry_plus.md) 4).
+
 ## 2. 실행
 
 ```bash

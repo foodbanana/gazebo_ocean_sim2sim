@@ -6,8 +6,9 @@ Modes (command from the scene, /drone/follow/cmd):
   hold     follow at the offset: target_xy = tag_xy + Rz(tag_yaw) offset_tag, yaw = tag_yaw + yaw_offset,
            z = world z (not followed; the arm absorbs the heave), velocity feedforward = boat velocity at the offset
            (v_tag + yaw_rate x R offset)
-  sweep    hold + constant-speed back and forth along `axis` (tag frame) between -amplitude and +amplitude around the
-           offset, starting at 0 towards +
+  sweep_y  hold + constant-speed back and forth along `axis` (tag frame) between -amplitude and +amplitude around the
+           offset, starting at 0 towards + (config follow.sweep: tag y = left-right of the boat). Old name: sweep
+  sweep_x  the same with config follow.sweep_x (tag x = front-back of the boat)
 States: wait (until n_init detections; no setpoints, the bridge keeps the hover point) -> follow -> predict (tag lost
   <= predict_timeout: filter prediction) -> hold (lost longer: world hold at the last target, velocity 0) -> follow
   again at the next detection (filter restarted after reinit_after, n_init detections again). After wait / hold the
@@ -20,7 +21,10 @@ import numpy as np
 from .camera import wrap
 from .tagfilter import TagFilter
 
-MODES = ('off', 'observe', 'hold', 'sweep')
+MODES = ('off', 'observe', 'hold', 'sweep_y', 'sweep_x', 'sweep')     # sweep = sweep_y (old name)
+SWEEPS = {'sweep_y': ('sweep', [0.0, 1.0], 0.15), 'sweep_x': ('sweep_x', [1.0, 0.0], 0.08)}
+# sweep mode -> (config key under follow, default axis, default amplitude [m]); default speed 0.10 m/s
+FOLLOWING = ('hold', 'sweep_y', 'sweep_x')
 
 
 def triangle(s, amplitude):
@@ -42,14 +46,17 @@ class Follower:
         self.predict_timeout = float(c['predict_timeout'])
         self.reinit_after = float(c['reinit_after'])
         self.slew_speed = float(c['slew_speed'])
-        sw = c.get('sweep', {})
-        self.sweep_cfg = {'axis': [float(v) for v in sw.get('axis', [0.0, 1.0])],
-                          'amplitude': float(sw.get('amplitude', 0.15)), 'speed': float(sw.get('speed', 0.10))}
+        self.sweep_cfgs = {}
+        for mode, (key, axis, amplitude) in SWEEPS.items():
+            sw = c.get(key) or {}
+            self.sweep_cfgs[mode] = {'axis': [float(v) for v in sw.get('axis', axis)],
+                                     'amplitude': float(sw.get('amplitude', amplitude)),
+                                     'speed': float(sw.get('speed', 0.10))}
         self.kf = TagFilter(cfg_filter)
         self.mode, self.state = 'off', 'off'
         self.offset = np.zeros(2)
         self.yaw_offset, self.z = 0.0, None
-        self.sweep = dict(self.sweep_cfg)
+        self.sweep = dict(self.sweep_cfgs['sweep_y'])
         self.t_start = None
         self.t_det = None           # last accepted detection
         self.n_run = 0              # accepted detections since the filter (re)start
@@ -59,20 +66,23 @@ class Follower:
 
     # -- inputs --
     def command(self, cmd, t):
-        """cmd: {"mode": off|observe|hold|sweep, "offset_tag": [dx, dy], "yaw_offset": rad, "z": world z,
+        """cmd: {"mode": off|observe|hold|sweep_y|sweep_x (sweep = sweep_y), "offset_tag": [dx, dy], "yaw_offset": rad,
+        "z": world z,
         "sweep": {"axis", "amplitude", "speed"} (optional, defaults from the config), "p_start": [x, y, z] and
         "yaw_start": the drone target now (the catch-up starts there)}."""
         mode = cmd.get('mode')
         if mode not in MODES:
             raise ValueError(f'mode must be one of {MODES}: {mode}')
-        if mode in ('hold', 'sweep'):
+        if mode == 'sweep':
+            mode = 'sweep_y'
+        if mode in FOLLOWING:
             off = cmd.get('offset_tag')
             if not (isinstance(off, (list, tuple)) and len(off) == 2) or cmd.get('z') is None:
-                raise ValueError('hold / sweep need offset_tag [dx, dy] (tag frame) and z (world)')
+                raise ValueError('hold / sweep_y / sweep_x need offset_tag [dx, dy] (tag frame) and z (world)')
             self.offset = np.array([float(v) for v in off])
             self.yaw_offset = float(cmd.get('yaw_offset', 0.0))
             self.z = float(cmd['z'])
-            self.sweep = {**self.sweep_cfg, **(cmd.get('sweep') or {})}
+            self.sweep = {**self.sweep_cfgs.get(mode, self.sweep_cfgs['sweep_y']), **(cmd.get('sweep') or {})}
             ax = np.asarray(self.sweep['axis'], dtype=float)
             if ax.shape != (2,) or np.linalg.norm(ax) < 1e-9:
                 raise ValueError(f'sweep axis must be 2 numbers, not zero: {self.sweep["axis"]}')
@@ -81,10 +91,10 @@ class Follower:
             self.kf.reset()
             self.t_det, self.n_run = None, 0
         self.mode = mode
-        self.state = 'wait' if mode in ('hold', 'sweep') else mode
+        self.state = 'wait' if mode in FOLLOWING else mode
         self.t_start = float(t)
         self.cmd_p = self.cmd_yaw = self.t_cmd = None
-        if mode in ('hold', 'sweep') and cmd.get('p_start') is not None:
+        if mode in FOLLOWING and cmd.get('p_start') is not None:
             self.cmd_p = np.array([float(v) for v in cmd['p_start']])
             self.cmd_p[2] = self.z
             self.cmd_yaw, self.t_cmd = float(cmd.get('yaw_start', 0.0)), float(t)
@@ -110,7 +120,7 @@ class Follower:
     # -- output --
     def offset_at(self, t):
         """Offset (tag frame) and its rate at time t (sweep: triangle along the axis)."""
-        if self.mode != 'sweep':
+        if self.mode not in SWEEPS:
             return self.offset.copy(), np.zeros(2)
         sw = self.sweep
         s, sign = triangle(float(sw['speed']) * (t - self.t_start), float(sw['amplitude']))
@@ -130,7 +140,7 @@ class Follower:
 
     def setpoint(self, t):
         """Setpoint for time t: dict(t, p, v, yaw, state) or None (no setpoint: wait / off / observe)."""
-        if self.mode not in ('hold', 'sweep'):
+        if self.mode not in FOLLOWING:
             return None
         lost = math.inf if self.t_det is None else t - self.t_det
         if self.state == 'wait':

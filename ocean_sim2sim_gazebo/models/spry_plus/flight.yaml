@@ -62,11 +62,12 @@ rotors:
   - 0.0
   - 1.0
   direction: 1
-thrust_model_note: 'ESTIMATE (not identified): Iris rotor_constant and rolling_moment_coefficient x mass / 0.8 kg (x0.9475),
-  Iris max_rotor_velocity and linear_drag'
-rotor_constant: 8.09978e-06
-rolling_moment_coefficient: 9.475e-07
-max_rotor_velocity: 1100.0
+thrust_model_note: 'ESTIMATE (not identified): tasks/grasp/drone_flight.py DRONE_FLIGHT[''spry_plus''] as use_drone() sets
+  it for DronePX4ControllerCfg: static propeller coefficients and an assumed thrust-to-weight ratio 2.50; hover 1005 rad/s,
+  motor command 0.608; Iris drag and motor time constants'
+rotor_constant: 1.84123366e-06
+rolling_moment_coefficient: 1.82698017e-08
+max_rotor_velocity: 1588.7467
 linear_drag:
 - 0.5
 - 0.3
@@ -79,10 +80,10 @@ px4:
   - 0.0
   - 0.0
   input_scaling:
-  - 1000.0
-  - 1000.0
-  - 1000.0
-  - 1000.0
+  - 1488.7467
+  - 1488.7467
+  - 1488.7467
+  - 1488.7467
   zero_position_armed:
   - 100.0
   - 100.0
@@ -98,6 +99,8 @@ px4:
     reference_arm_xy:
     - 0.13135
     - 0.21265
+    reference_hover_thrust_slope: 8.19080313
+    reference_hover_moment_slope: 0.958147801
   downward_sensor_position:
   - 0.0
   - 0.0
@@ -108,7 +111,10 @@ px4:
     tau_down: 0.025
   sensor_kinematics: pose_difference
   sensor_overrides: {}
-  params: {}
+  params:
+    MC_YAWRATE_MAX: 30.0
+    MPC_THR_HOVER: 0.608
+    MPC_TKO_RAMP_T: 0.0
 links:
   body:
     mass: 0.742

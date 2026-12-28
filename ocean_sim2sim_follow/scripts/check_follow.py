@@ -8,7 +8,8 @@
      and tag_in_world gives the plate pose (position < 1 cm, heading < 1 deg, tilt < 2 deg)
   F3 filter: boat drifting 0.11 m/s + turning 0.5 deg/s + wave surge 5 cm at 0.2 Hz, measurements 30 Hz with 1 cm /
      1 deg noise, 60 ms processing delay: velocity and yaw rate estimates, latency compensation by peek
-  F4 follow target: offset rotated with the heading, feedforward = velocity of the offset point, sweep speed / range,
+  F4 follow target: offset rotated with the heading, feedforward = velocity of the offset point, sweep (y) and sweep_x
+     speed / range,
      tag lost -> predict -> hold -> catch-up limited to slew_speed
 Run: ros2 run ocean_sim2sim_follow check_follow.py   (venv with pupil-apriltags for F2)
 """
@@ -209,6 +210,23 @@ def f4(cfg):
     s_ok = abs(max(ys) - 0.15) < 0.01 and abs(min(ys) + 0.15) < 0.01 and abs(np.median(vs) - 0.1) < 0.01
     check('F4b sweep', s_ok, f'y range {min(ys):.3f} .. {max(ys):.3f} m, median |v| {np.median(vs):.3f} m/s; '
           f'triangle(0.3, 0.15) = {triangle(0.3, 0.15)}')
+    # sweep_x (front-back) with the config values, boat still
+    f = Follower(fc, cfg['filter'])
+    f.command({'mode': 'sweep_x', 'offset_tag': off, 'z': 2.0}, 0.0)
+    amp_x, spd_x = float(fc['sweep_x']['amplitude']), float(fc['sweep_x']['speed'])
+    xs, ys_x, vxs = [], [], []
+    for k in range(int(12 * 30)):
+        t = k / 30.0
+        f.on_detection(t, np.array([0.0, 0.0, 1.3]), 0.0)
+        s = f.setpoint(t)
+        if s is not None and t > 0.5:
+            xs.append(s['p'][0] - off[0])
+            ys_x.append(s['p'][1] - off[1])
+            vxs.append(abs(s['v'][0]))
+    sx_ok = (abs(max(xs) - amp_x) < 0.01 and abs(min(xs) + amp_x) < 0.01 and max(map(abs, ys_x)) < 1e-6
+             and abs(np.median(vxs) - spd_x) < 0.01)
+    check('F4d sweep_x', sx_ok, f'x - offset range {min(xs):.3f} .. {max(xs):.3f} m (config +-{amp_x}), y - offset max '
+          f'{max(map(abs, ys_x)):.1e} m, median |vx| {np.median(vxs):.3f} m/s (config {spd_x})')
     # lost -> predict -> hold -> catch-up
     f = Follower(fc, cfg['filter'])
     f.command({'mode': 'hold', 'offset_tag': off, 'z': 2.0}, 0.0)

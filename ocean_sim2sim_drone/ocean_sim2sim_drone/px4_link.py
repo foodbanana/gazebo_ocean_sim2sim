@@ -292,9 +292,13 @@ class PX4Bridge:
 def airframe_params(fl):
     """PX4 parameters matched to our airframe (only the enabled ones), from isaac_flight.yaml.
     rotor_geometry_from_sim: CA_ROTORi_PX/PY = rotor positions (body origin, FRD).
-    rate_gain_scaling: whole rate loop gain MC_{ROLL,PITCH,YAW}RATE_K = (I / I_ref) / (arm / arm_ref) per axis.
-      angular acceleration = torque / I, max torque ~ arm (roll: mean rotor |y|, pitch: mean |x|, yaw: reaction torque,
-      no arm) -> same rate response as the reference airframe. K multiplies P, I and D (PX4 MC_*RATE_K).
+    rate_gain_scaling: whole rate loop gain MC_{ROLL,PITCH,YAW}RATE_K = (I / I_ref) / (torque / torque_ref) per axis
+      (drone_grasp_rl drone_px4.py _airframe_params). angular acceleration = torque / I, and the torque a small change
+      of the motor commands makes around hover is roll / pitch: arm (mean rotor |y| / |x|) x thrust slope
+      d(k w^2)/du = 2 k w_hover s, yaw: reaction torque slope 2 c w_hover s (s = input_scaling) -> same rate response
+      as the reference airframe. The slopes are relative to reference_hover_thrust_slope / reference_hover_moment_slope
+      (the 0.75x Iris); a flight file without them (iris_075 isaac_flight.yaml, the data collection repo formula) uses
+      1, which is the same for the Iris. K multiplies P, I and D (PX4 MC_*RATE_K).
     Isaac reads the rotor prim positions relative to the body prim and the PhysX inertia about the total COM in the body
     frame; isaac_flight.yaml holds exactly these values (rotors[].position, inertia_about_com)."""
     px4c = fl["px4"]
@@ -311,7 +315,14 @@ def airframe_params(fl):
         I_ref = np.asarray(rs["reference_inertia"], dtype=float)
         arm = np.abs(frd).mean(axis=0)                     # [|x|, |y|]
         arm_ref = np.asarray(rs["reference_arm_xy"], dtype=float)
-        k = (I / I_ref) / np.array([arm[1] / arm_ref[1], arm[0] / arm_ref[0], 1.0])
+        thrust = moment = 1.0
+        if "reference_hover_thrust_slope" in rs:
+            n = len(fl["rotors"])
+            w_hover = math.sqrt(float(fl["mass"]) * 9.81 / (n * float(fl["rotor_constant"])))
+            slope = 2.0 * w_hover * float(np.mean(px4c["input_scaling"]))
+            thrust = float(fl["rotor_constant"]) * slope / float(rs["reference_hover_thrust_slope"])
+            moment = float(fl["rolling_moment_coefficient"]) * slope / float(rs["reference_hover_moment_slope"])
+        k = (I / I_ref) / np.array([arm[1] / arm_ref[1] * thrust, arm[0] / arm_ref[0] * thrust, moment])
         for name, v in zip(("MC_ROLLRATE_K", "MC_PITCHRATE_K", "MC_YAWRATE_K"), k):
             out[name] = round(float(v), 4)
     return out

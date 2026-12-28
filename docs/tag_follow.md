@@ -16,7 +16,8 @@ Isaac Sim 의 `follow_asset` (드론이 base 를 그대로 따라감) 에 해당
 ```bash
 cd ~/vrx_ws && source /opt/ros/jazzy/setup.bash && source .venv/bin/activate && source install/setup.bash   # venv: pupil-apriltags (README)
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=follow                       # 태그 기준 hover 점 지키기 (follow_mode hold)
-ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=follow follow_mode:=sweep    # 태그 기준으로 ±15 cm 를 0.10 m/s 로 왕복
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=follow follow_mode:=sweep_y  # 보트 좌우로 ±15 cm 를 0.10 m/s 로 왕복 (옛 이름 sweep)
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=follow follow_mode:=sweep_x  # 보트 앞뒤로 ±8 cm 를 0.10 m/s 로 왕복
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=static drone_camera:=true    # world 고정 + 태그 관찰만 (드론은 안 움직임)
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=follow wind_speed:=5 wind_direction:=1.5708
 ros2 run rqt_image_view rqt_image_view /drone/camera/image_raw
@@ -39,7 +40,7 @@ ros2 run ocean_sim2sim_follow check_follow.py                                   
  px4_bridge_node ── /drone/px4/estimate (PX4 추정 자세) ──────────────────▶   1. AprilTag 검출 (pupil-apriltags, tag36h11 id 0, 0.20 m)
                                                                               2. 카메라 속 태그 → world 태그 (영상 시각의 PX4 추정 자세, 카메라 장착값)
                                                                               3. 보트 필터 (위치·방향·속도·회전 속도, 등속 칼만 필터)
- scene_node ── /drone/follow/cmd (hold / sweep / observe / off, 오프셋) ──▶   4. 목표 = 태그 + R(태그 방향) · 오프셋, 속도 앞먹임 = 보트 속도
+ scene_node ── /drone/follow/cmd (hold / sweep_y / sweep_x / observe / off) ▶   4. 목표 = 태그 + R(태그 방향) · 오프셋, 속도 앞먹임 = 보트 속도
  px4_bridge_node ◀── /drone/px4/setpoint {t, p, v, yaw} ───────────────────────  (영상마다 + 30 Hz 타이머)
    reference mode follow: p + v · 나이 (최대 0.3 s), 속도 앞먹임 v, yaw → PX4 Offboard (위치 + 속도)
 ```
@@ -49,7 +50,7 @@ ros2 run ocean_sim2sim_follow check_follow.py                                   
 | `config/tag_follow.yaml` | 카메라 (장착 위치·각도·해상도·화각·잡음), 태그, 검출기, 필터, 따라가기 값 (값마다 이유 주석) |
 | `ocean_sim2sim_follow/camera.py` | 카메라 프레임 (몸체 → 센서 → 광학), 내부 파라미터, 카메라 SDF, 태그 → world 변환 |
 | `ocean_sim2sim_follow/tagfilter.py` | `TagFilter`: 상태 [x, y, yaw, vx, vy, r], 흰잡음 가속도 모델, Mahalanobis 게이트로 이상값 버림 |
-| `ocean_sim2sim_follow/follow.py` | `Follower`: 모드 (off / observe / hold / sweep), 상태 (wait → follow → predict → hold), 따라잡기 속도 제한 |
+| `ocean_sim2sim_follow/follow.py` | `Follower`: 모드 (off / observe / hold / sweep_y / sweep_x), 상태 (wait → follow → predict → hold), 따라잡기 속도 제한 |
 | `scripts/tag_follow_node.py` | 위 셋을 묶은 ROS 노드. `/drone/follow/status` 에 영상마다 JSON (검출, 태그 자세, 필터, 상태, 처리 시간) |
 | `scripts/follow_eval.py` | 평가: 보트 떠밀림, 드론 기울기·오차, 로봇 base 기준 드론 위치 (도달 범위 안 비율), 태그 검출 통계, 그림 |
 | `scripts/check_follow.py` | sim 없이 검사 F1 ~ F4 (아래 6 장) |
@@ -59,6 +60,14 @@ ros2 run ocean_sim2sim_follow check_follow.py                                   
 `commander.py` (속도 앞먹임 `POS_VEL_YAW_MASK`, PX4 추정 자세 `estimate_R`). 자세한 것: [`drone_px4.md`](drone_px4.md) 3·9 장.
 
 ### 따라가기 규칙
+
+모드 3 가지 (`follow_mode`, 2026-12-28):
+
+| 모드 | 움직임 (보트 기준) | 설정 (`tag_follow.yaml` `follow`) |
+|---|---|---|
+| `hold` | hover 점을 지킴 (보트와 같은 속도) | |
+| `sweep_y` (옛 이름 `sweep`) | hover 점을 중심으로 좌우 (태그 y) ±0.15 m 를 0.10 m/s 로 왕복 (한 번 6 s) | `sweep` |
+| `sweep_x` | 앞뒤 (태그 x = 로봇 base 쪽 / 반대쪽) ±0.08 m 를 0.10 m/s 로 왕복 (한 번 3.2 s). 도달 범위가 x 0.45–0.65 m (hover 점 ±0.10) 라 진폭을 줄임 | `sweep_x` |
 
 - 목표 xy = 태그 xy + Rz(태그 yaw) · 오프셋. yaw = 태그 yaw + (로봇 base yaw − 태그 yaw). z = world 고정 (따라가지 않음; 상하는 팔이 맞춤)
 - 오프셋 = 에피소드 hover 점 (로봇 base 기준) 을 태그 판 기준으로 바꾼 것 (scene 이 URDF 고정 사슬로 계산해 보냄)
@@ -155,6 +164,11 @@ K2 + 돌풍 0.5 m/s → follow 58 %, retry 58 %, static 11 %. 돌풍이 있으�
 | 처음 벗어난 때 | 10.0 s | 벗어나지 않음 |
 | 태그 검출 | | 100 % |
 
+### SPRY+ 와 sweep_x (2026-12-28, K1 조건)
+
+RB10 + SPRY+ (`follow_eval.py --arm rb10`): hold 100 %, sweep_y 83.3 %, sweep_x 100 % (도달 범위 안 xy). Iris sweep_x 100 %.
+Iris 와 거의 같다. 표: [`spry_plus.md`](spry_plus.md) 4 장.
+
 ### 스크립트 파지 데모로 본 팔 (grasp_demo success, 옆바람 3 m/s 돌풍 없음, 잔잔한 물)
 
 `grasp_demo.py --case success` (도달 기준 1.5 mm·0.5°, Isaac 고정 테이블 값), 보고서 `~/ocean_sim2sim_reports/follow_eval/grasp_cmp_20261223/`.
@@ -207,5 +221,6 @@ K2 + 돌풍 0.5 m/s → follow 58 %, retry 58 %, static 11 %. 돌풍이 있으�
 | F2 | 실제 태그 그림을 카메라 모델로 합성 영상에 그려 검출 (드론 자세 5 가지, ±18° 포함) | 최대 0.8 mm, 방향 0.04°, 기울기 0.34° |
 | F3 | 필터: 떠밀림 + 회전 + 파도 흔들림 보트를 잡음 측정으로 | 위치 RMS 7.2 mm, 속도 2.5 cm/s, 회전 0.26°/s |
 | F4a | hold: 10 s 뒤 목표 오차, 앞먹임 | 0.0 mm, 0.00 cm/s |
-| F4b | sweep: ±0.15 m, 0.10 m/s | 맞음 |
+| F4b | sweep (sweep_y): ±0.15 m, 0.10 m/s | 맞음 |
+| F4d | sweep_x: 설정값 ±0.08 m, 0.10 m/s, y 그대로 (2026-12-28) | 맞음 |
 | F4c | 태그 잃음: predict → hold → 다시 찾음 | 3.07 s predict, 3.73 s hold, 따라잡기 ≤ 0.5 m/s |

@@ -57,7 +57,11 @@ follow:
   reinit_after: 2.0              # [s sim] lost longer than this: restart the filter at the next detection
   slew_speed: 0.3                # [m/s] catch-up speed limit (on top of the feedforward) after a hold / at the start
   rate: 30.0                     # [Hz sim] setpoint timer (also without images)
-  sweep:                         # mode sweep: constant speed back and forth along an axis around the hover point
-    axis: [0.0, 1.0]             # tag frame (x bow, y port)
-    amplitude: 0.15              # [m] +- around the hover point
+  sweep:                         # mode sweep_y (old name sweep): constant speed back and forth along an axis around the
+    axis: [0.0, 1.0]             #   hover point; tag frame (x bow, y port): left-right of the boat
+    amplitude: 0.15              # [m] +- around the hover point (reach box y +-0.2 m)
     speed: 0.10                  # [m/s]
+  sweep_x:                       # mode sweep_x: the same front-back (towards / away from the robot base)
+    axis: [1.0, 0.0]
+    amplitude: 0.08              # [m] reach box x 0.45 - 0.65 m = +-0.10 around the hover point x 0.55
+    speed: 0.10

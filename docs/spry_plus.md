@@ -81,28 +81,70 @@ solvePnP 에는 이 꼭짓점을 준다 (`SOLVEPNP_IPPE`). 30 mm 정사각형으
 Iris 와 같은 장착값 (body (0.12, 0, −0.03) m, 아래에서 앞으로 30°) 그대로 쓴다. 두 드론의 앞 끝이 거의 같다 (x 0.118 / 0.117 m).
 렌더로 확인: SPRY+ 몸체가 카메라 영상에 들어오지 않음 (Iris 와 같은 영상), 카메라 상자는 코 바로 앞.
 
-## 4. 비행 (PX4) — 다음 단계
+## 4. 비행 (PX4, 2026-12-28)
 
-**지금 `flight.yaml` 의 추력 모델은 Isaac Lab 이 SPRY+ 를 날리는 값과 다르다.** drone_grasp_rl 에서 `flight.yaml` 은 12-23 03:17 에 만들어졌고,
-Isaac 의 SPRY+ 비행값 (`tasks/grasp/drone_flight.py` `DRONE_FLIGHT["spry_plus"]`) 은 같은 날 11:00 에 생겼다.
+### 비행값 = Isaac Lab 과 같음
 
-| | `flight.yaml` (지금) | Isaac Lab `DRONE_FLIGHT["spry_plus"]` |
+처음 가져온 `flight.yaml` (drone_grasp_rl 7abe76f) 은 Isaac 이 SPRY+ 를 날리는 값보다 먼저 만들어진 추정 (Iris 값 × 질량 / 0.8 kg) 이었다.
+사용자가 Isaac 세션에서 `build_drone_sdf.py` 가 `DRONE_FLIGHT` 를 `use_drone()` 처럼 써서 `flight.yaml` 을 만들게 고쳤고 (drone_grasp_rl 573e6bc),
+그것을 다시 가져왔다 (모델·메시는 같고 `flight.yaml` 만 바뀜).
+
+| | 처음 (7abe76f) | 지금 (573e6bc) = Isaac `DRONE_FLIGHT["spry_plus"]` |
 |---|---|---|
-| 근거 | Iris 값 × 질량 / 0.8 kg | DALPROP 6045 (C_T 0.11, C_P 0.045), 추력 대 무게 2.5 가정 |
+| 근거 | Iris 값 × 질량 / 0.8 kg | DALPROP 6045 (C_T 0.11, C_P 0.045), 추력 대 무게 2.5 가정 (**추정**, 실측 전) |
 | 추력 상수 k | 8.10e−6 N/(rad/s)² | 1.84e−6 |
 | 반토크 계수 c | 9.48e−7 N m/(rad/s)² (c/k = 0.117 m) | 1.83e−8 (c/k = 0.010 m) |
-| 최대 회전 속도 | 1100 rad/s | 1589 rad/s |
-| 호버 회전 속도 | 약 480 rad/s | 약 1005 rad/s |
-| PX4 | 기본값 | `MPC_THR_HOVER` = 실제 호버 명령, `MPC_TKO_RAMP_T` 0, `MC_YAWRATE_MAX` 30°/s |
+| 최대 / 호버 회전 속도 | 1100 / 약 480 rad/s | 1589 / 1005 rad/s (모터 명령 0.608) |
+| 모터 매핑 | ω = 1000 u + 100 | ω = 1488.7 u + 100 |
+| PX4 (`px4.params`) | 기본값 | `MPC_THR_HOVER` 0.608, `MPC_TKO_RAMP_T` 0, `MC_YAWRATE_MAX` 30°/s |
 
-연결은 확인했다 (2026-12-28, 기본 launch = RB10 + `spry_plus_aruco`, `drone_motion:=static`, 잔잔한 물): PX4 브리지가
-`spry_plus_aruco/flight.yaml` 을 읽고 (로터 위치 `CA_ROTORi_P*` ±82 / ±106 mm, 관성 비례 rate gain `MC_ROLLRATE_K` 0.193,
-`MC_PITCHRATE_K` 0.196, `MC_YAWRATE_K` 0.108), 추력 7.45 N 에서 앵커를 놓고 날았다. 30 s 정지 호버 축마다 9–11 mm (표준편차), 기울기 최대 0.2°.
-값이 Isaac 과 다르므로 PX4 로 날리는 sim2sim 은 이것을 맞춘 뒤에 한다.
+PX4 브리지 (`px4_link.airframe_params`) 의 rate gain 을 drone_grasp_rl 의 새 식으로 바꿨다: 관성·팔 길이에 더해 호버 근처 모터 명령당 추력·반토크 변화
+(`2 k ω_hover s`, `2 c ω_hover s`, `flight.yaml` `reference_hover_thrust_slope` / `reference_hover_moment_slope` 기준) 로 나눈다.
+SPRY+ `MC_ROLLRATE_K` 0.2863, `MC_PITCHRATE_K` 0.2911, `MC_YAWRATE_K` 1.9003 (손 계산한 Isaac 식과 같음). 키가 없는 Iris 비행 파일은 예전 식 그대로
+(0.2456, 0.1484, 0.1484, 바뀌지 않음 확인).
+
+### `check_px4.py` (Isaac `check_px4.py` 의 Gazebo 판, 잔잔한 물, 자기 headless sim)
+
+```bash
+ros2 run ocean_sim2sim_drone check_px4.py                      # arm rb10 -> spry_plus_aruco
+ros2 run ocean_sim2sim_drone check_px4.py --arm ur5            # iris
+```
+
+| | SPRY+ (Gazebo) | Iris (Gazebo) | Isaac Lab (fde9169) |
+|---|---|---|---|
+| 공중 시작: 앵커 놓기까지 (arm 뒤) | **1.0 s** (전: 5.4 s, PX4 기본 hover 0.5 + 이륙 램프) | 5.5 s | (바닥 이륙, ready 7 s / Iris 19 s) |
+| 놓을 때 추력 / 무게 | 7.8–8.0 N / 7.44 N | 7.86 N / 7.85 N | |
+| 정지 호버 30 s: 목표까지 RMS | **17.3–17.5 mm** (축 9 / 8 / 12) | 20.9 mm | SPRY+ 15–18 mm, Iris 19–21 mm |
+| 기울기 평균 / 최대 | 0.08 / 0.20–0.24° | 0.09 / 0.26° | 0.25° |
+| 프리셋 small / mid / big 추종 RMS (첫 1 s 뺌, 참고) | 29 / 39 / 47 mm | 33 / 29 / 50 mm | (출력만) |
+| goto 5 cm (CLI) | 0.8–1.6 s 에 2 cm 안 | 0.8 s | 통과 |
+| reset (공중 시작 다시) | 성공, 30 s sim, 뒤 10 s RMS 11.5 mm | 성공, 34 s | 통과 |
+| 모터 정지 1 s → reset | 다시 낢, 뒤 5 s RMS 6.6 mm | 다시 낢 | 통과 |
+
+보고서: `~/ocean_sim2sim_reports/check_px4/20261228_123656_rb10_default/`, `20261228_123155_ur5_default/`.
+반토크가 작아 (c/k 1 %) yaw 는 느리다 (PX4 yaw 속도 30°/s 제한, Isaac 과 같음).
+
+### 태그 추종 (K1: 잔잔한 물, 옆바람 5 m/s, 60 s, `follow_eval.py --arm rb10`)
+
+[`tag_follow.md`](tag_follow.md) 5 장의 Iris 결과와 같은 조건. hover 점 = 로봇 base (`link0`) 기준 (0.55, 0, 0.75).
+
+| | SPRY+ hold | SPRY+ sweep_y | SPRY+ sweep_x | Iris sweep_x | (Iris hold / sweep, 12-23) |
+|---|---|---|---|---|---|
+| 도달 범위 안 (xy) | **100 %** | 83.3 % | **100 %** | 100 % | 100 / 82.6 % |
+| 보트 기준 오차 RMS / 최대 | 0.074 / 0.096 m | 0.095 / 0.178 m | 0.089 / 0.124 m | 0.088 / 0.114 m | 0.07 / 0.09, 0.10 / 0.18 m |
+| knocked 시간 비율 | 2.6 % | 41.6 % | 19.1 % | 12.9 % | 0, 43 % |
+| 기울기 평균 / 최대 | 11.2 / 11.3° | 11.2 / 13.5° | 11.2 / 11.6° | 10.7 / 11.1° | 10.6 / 11.0° |
+| 태그 검출 / 가장 긴 끊김 | 100 % / 0 s | 84.6 % / 1.2 s | 100 % / 0 s | 100 % / 0 s | 100 %, 84.3 % / 1.2 s |
+
+- SPRY+ 는 Iris 와 거의 같게 따라간다. 기울기가 0.5° 큰 것은 가벼워서 (0.758 kg; 예상 atan(0.3·5 / (0.758·9.81)) = 11.4°)
+- sweep_y 가 범위를 벗어나는 것도 Iris 와 같다 (왕복 끝 ±0.15 m + PX4 오차가 ±0.2 m 를 넘음, 왕복 끝에서 태그를 잠깐 잃음)
+- sweep_x (±0.08 m) 는 범위 안 100 %, 태그도 잃지 않음
+- 보고서: `~/ocean_sim2sim_reports/follow_eval/batch_20261228_spry/`
 
 ## 5. 아직 안 한 것
 
-- PX4 비행값 (4 장), hover 프리셋 (지금 v1 `small` / `mid` / `big`; Isaac v2 는 커리큘럼 단계별 드리프트 + 외란)
+- 실측 비행값: 무게·무게중심·추력 계수가 측정되면 drone_grasp_rl `DRONE_FLIGHT` → `build_drone_sdf.py` → `import_isaac_drones.py` → `check_px4.py`
 - RB10 + SPRY+ 의 드론 위치: Isaac v2 는 잡는 점 (`SPRY_GRASP_OFFSET`, 허리 아래) 을 `link0` 기준 x 0.45–0.65, z 0.70–0.80 상자에 둔다.
   지금 `rb10_1300e_rh_p12_interface.yaml` 의 `drone_pos_base` / 목표 격자는 임시값 (드론 원점 기준)
 - v2 정책 노드 (손목 영상 → 마커 검출 → 드론 추정)
+- hover 프리셋 값은 Isaac v2 커리큘럼 (C0 static, C1 small, C2 mid, C3–C4 big; `drone_control.HOVER_PRESETS`) 과 같다. C4 의 돌발 외란 (gust 사건) 은 없음

@@ -22,6 +22,7 @@ install(PROGRAMS
   scripts/drone_cmd.py
   scripts/rc_watch.py
   scripts/check_rc.py
+  scripts/check_px4.py
   DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 install(FILES ${PROJECT_NAME}/LICENSE.PegasusSimulator DESTINATION share/${PROJECT_NAME})

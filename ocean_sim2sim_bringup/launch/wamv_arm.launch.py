@@ -99,8 +99,8 @@ def launch(context, *args, **kwargs):
         raise RuntimeError('drone_motion:=rc needs drone_mode:=px4 (the transmitter flies the PX4 drone)')
     if arg('drone_motion') == 'follow' and arg('drone_mode') != 'px4':
         raise RuntimeError('drone_motion:=follow needs drone_mode:=px4 (the follow node sends PX4 setpoints)')
-    if arg('follow_mode') not in ('hold', 'sweep'):
-        raise RuntimeError(f"follow_mode must be hold or sweep: {arg('follow_mode')}")
+    if arg('follow_mode') not in ('hold', 'sweep_y', 'sweep_x', 'sweep'):
+        raise RuntimeError(f"follow_mode must be hold, sweep_y (old name sweep) or sweep_x: {arg('follow_mode')}")
     cam = arg('drone_camera').lower()
     if cam not in ('', 'true', 'false'):
         raise RuntimeError(f"drone_camera must be true, false or empty (= on with drone_motion follow): {arg('drone_camera')}")
@@ -348,8 +348,10 @@ def generate_launch_description():
         ('drone_motion', 'hover', 'px4: static, hover (sine around the hover point, Isaac Sim collection setting), rc '
                                   '(real transmitter via the Pico serial device after the air start, docs/teleop.md) or '
                                   'follow (the drone follows the boat by the deck AprilTag, docs/tag_follow.md)'),
-        ('follow_mode', 'hold', 'drone_motion follow: hold (keep the hover point relative to the tag) or sweep (back and '
-                                'forth at constant speed relative to the tag, config follow.sweep). docs/tag_follow.md'),
+        ('follow_mode', 'hold', 'drone_motion follow: hold (keep the hover point relative to the tag), sweep_y (back and '
+                                'forth left-right of the boat at constant speed, +-0.15 m at 0.10 m/s, config follow.sweep; '
+                                'old name sweep) or sweep_x (the same front-back, +-0.08 m, follow.sweep_x). '
+                                'docs/tag_follow.md'),
         ('drone_camera', '', 'camera on the drone for the tag follow (empty = on with drone_motion follow; true without '
                              'follow = the follow node only watches the tag). px4 only'),
         ('follow_config', '', 'ocean_sim2sim_follow config (camera, tag, detector, filter, follow); empty = '

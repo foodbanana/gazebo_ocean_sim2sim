@@ -30,7 +30,7 @@
     feedforward + heading, until the drone stays within approach_tol for 0.5 s (ground truth, scene placement like
     the spawn; not part of what is evaluated), at most approach_timeout s.
   - drone_motion follow (PX4, ocean_sim2sim_follow tag_follow_node): after the approach the scene sends the tag follow
-    command (/drone/follow/cmd: mode follow_mode hold | sweep, offset of the hover point in the tag plate frame from
+    command (/drone/follow/cmd: mode follow_mode hold | sweep_y | sweep_x, offset of the hover point in the tag plate frame from
     robot_description, z = world hover height) and the bridge reference mode follow. tag_observe true (drone camera
     without follow): the follow node only watches the tag (mode observe). Mode off at every reset start.
   - drone_mode none: no drone at all (boat motion recordings, ocean_sim2sim_recording). The scene is ready once the
@@ -189,8 +189,8 @@ class SceneNode(Node):
             raise RuntimeError(f'drone_motion must be static, hover, rc (transmitter, static reference) or follow (tag '
                                f'follow): {self.drone_motion}')
         self.follow_mode = str(p('follow_mode', 'hold').value)
-        if self.follow_mode not in ('hold', 'sweep'):
-            raise RuntimeError(f'follow_mode must be hold or sweep: {self.follow_mode}')
+        if self.follow_mode not in ('hold', 'sweep_y', 'sweep_x', 'sweep'):
+            raise RuntimeError(f'follow_mode must be hold, sweep_y (old name sweep) or sweep_x: {self.follow_mode}')
         self.tag_observe = bool(p('tag_observe', False).value)
         self.tag_link = str(p('tag_link', 'apriltag_frame').value)
         self.approach_tol = float(p('approach_tol', 0.05).value)

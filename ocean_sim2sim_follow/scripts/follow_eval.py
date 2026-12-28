@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Wind / waves / tag follow evaluation runs (docs/tag_follow.md): one condition per call.
 
-  follow_eval.py run NAME [--world ...] [--wave-gain G] [--wave-direction-deg D] [--wind-speed S]
+  follow_eval.py run NAME [--arm ur5|rb10] [--drone iris|spry_plus|spry_plus_aruco] [--world ...] [--wave-gain G] [--wave-direction-deg D] [--wind-speed S]
                  [--wind-direction-deg D] [--wind-gust G] [--no-drone-wind] [--drone-mode px4|none]
                  [--drone-motion static|follow]
-                 [--follow-mode hold|sweep] [--drone-camera] [--episodes N] [--duration S] [--pos-base X Y Z] [--retry]
+                 [--follow-mode hold|sweep_y|sweep_x] [--drone-camera] [--episodes N] [--duration S] [--pos-base X Y Z] [--retry]
   follow_eval.py table DIR [DIR ...]     summary table of finished runs
 
 run: starts the bringup headless (props still, no aux views) with the condition, waits for the scene, sets the drone
@@ -161,6 +161,9 @@ class Recorder(Node):
 
 
 # ====================================================================================================== geometry
+BASE_LINK = {'ur5': 'robot_mount', 'rb10': 'link0'}     # robot base of each arm preset (interface robot_base_link)
+
+
 class Frames:
     """Fixed chains from robot_description: boat -> robot base, boat -> tag plate."""
 
@@ -410,8 +413,8 @@ class Run:
 
     def launch_args(self):
         a = self.a
-        # UR5: robot_mount below and the results in docs/tag_follow.md are for it (the launch default is the RB10)
-        la = {'arm': 'ur5', 'world': a.world, 'headless': 'true', 'aux_views': 'false', 'prop_spin': 'false',
+        # default arm UR5: the results in docs/tag_follow.md are for it (the launch default is the RB10)
+        la = {'arm': a.arm, **({'drone': a.drone} if a.drone else {}), 'world': a.world, 'headless': 'true', 'aux_views': 'false', 'prop_spin': 'false',
               'drone_mode': a.drone_mode}
         if a.drone_mode == 'px4':
             la['drone_motion'] = a.drone_motion
@@ -522,17 +525,18 @@ class Run:
         follow = px4.get('follow') or {}
         ctx = {'t0': t_start, 't1': t_end, 'pos_base': a.pos_base, 'retries': retries, 'retry_times': retry_times,
                't_follow': t_start}
-        if follow.get('mode') == 'sweep':
+        if follow.get('mode') in ('sweep', 'sweep_y', 'sweep_x'):
             from ocean_sim2sim_follow import camera as camlib
             from ament_index_python.packages import get_package_share_directory
             cfg = camlib.load_config(os.path.join(get_package_share_directory('ocean_sim2sim_follow'), 'config',
                                                   'tag_follow.yaml'))
-            sw = {**cfg['follow']['sweep'], **(follow.get('sweep') or {})}
+            key = 'sweep_x' if follow['mode'] == 'sweep_x' else 'sweep'
+            sw = {**cfg['follow'][key], **(follow.get('sweep') or {})}
             ax = np.asarray(sw['axis'], dtype=float)
             ctx['sweep'] = {'axis': (ax / np.linalg.norm(ax)).tolist(), 'amplitude': float(sw['amplitude']),
                             'speed': float(sw['speed'])}
             # the follow node's sweep clock starts at its command (t_start in its status)
-            ts = [s['t_start'] for s in d['status'] if s.get('t_start') is not None and s.get('mode') == 'sweep']
+            ts = [s['t_start'] for s in d['status'] if s.get('t_start') is not None and str(s.get('mode', '')).startswith('sweep')]
             ctx['t_follow'] = ts[0] if ts else t_start
         m, series = metrics(d, fr, ctx, reset_info)
         np.savez_compressed(os.path.join(self.dir, f'ep{k}.npz'),
@@ -562,7 +566,7 @@ class Run:
                 if time.time() - t0 > 60:
                     raise RuntimeError('no /robot_description or /clock')
                 time.sleep(0.5)
-            fr = Frames(n.urdf)
+            fr = Frames(n.urdf, base_link=BASE_LINK[a.arm])
             if a.drone_mode == 'px4':
                 n.set_scene(a.pos_base)
             meta = {'name': a.name, 'args': vars(a), 'launch_args': la, 'reach_box': REACH, 'knocked_m': KNOCKED,
@@ -659,6 +663,8 @@ def main():
     sub = p.add_subparsers(dest='cmd', required=True)
     r = sub.add_parser('run')
     r.add_argument('name')
+    r.add_argument('--arm', choices=sorted(BASE_LINK), default='ur5', help='arm preset (default ur5: docs/tag_follow.md)')
+    r.add_argument('--drone', default='', help='drone preset (empty = of the arm: ur5 iris, rb10 spry_plus_aruco)')
     r.add_argument('--world', default='empty_ocean_calm')
     r.add_argument('--wave-gain', type=float)
     r.add_argument('--wave-direction-deg', type=float)
@@ -668,7 +674,8 @@ def main():
     r.add_argument('--no-drone-wind', action='store_true', help='wind on the boat only (launch drone_wind:=false)')
     r.add_argument('--drone-mode', choices=('px4', 'none'), default='px4')
     r.add_argument('--drone-motion', choices=('static', 'hover', 'follow'), default='static')
-    r.add_argument('--follow-mode', choices=('hold', 'sweep'), default='hold')
+    r.add_argument('--follow-mode', choices=('hold', 'sweep_y', 'sweep_x', 'sweep'), default='hold',
+                   help='sweep = sweep_y (old name)')
     r.add_argument('--drone-camera', action='store_true', help='camera + tag node watching (static drone)')
     r.add_argument('--episodes', type=int, default=1)
     r.add_argument('--duration', type=float, default=60.0, help='[s sim] per episode')

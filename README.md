@@ -116,7 +116,7 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `drone_mode` | `px4` | `px4`: PX4 SITL v1.16.0 flies the drone (venv + PX4-Autopilot needed). `fixed`: drone held still on a world-fixed anchor. `none`: no drone (boat motion recordings) |
 | `ground_truth` | `false` | `true`: boat ground truth (pose, body-frame velocity) every physics step on `/sim/boat_ground_truth` ([`docs/recording.md`](docs/recording.md)) |
 | `drone_motion` | `hover` | `px4` only. `static`: hold the hover point. `hover`: sine motion around it (Isaac Sim data collection setting). `rc`: a pilot flies it with the real transmitter after the air start ([`docs/teleop.md`](docs/teleop.md)). `follow`: the drone follows the boat by the AprilTag with its own camera ([`docs/tag_follow.md`](docs/tag_follow.md)) |
-| `follow_mode` | `hold` | `drone_motion:=follow`: `hold` = keep the hover point relative to the tag; `sweep` = back and forth at constant speed relative to the tag (`tag_follow.yaml` follow.sweep) |
+| `follow_mode` | `hold` | `drone_motion:=follow`: `hold` = keep the hover point relative to the tag; `sweep_y` = back and forth left-right of the boat at constant speed (±0.15 m, 0.10 m/s, `tag_follow.yaml` follow.sweep; old name `sweep`); `sweep_x` = the same front-back (±0.08 m, follow.sweep_x) |
 | `drone_camera` | (empty = on with `follow`) | camera on the drone (`px4` only). `true` without `follow`: the follow node only watches the tag (detection / filter logged, drone not moved) |
 | `follow_config` | (empty = `ocean_sim2sim_follow/config/tag_follow.yaml`) | drone camera, tag, detector, filter and follow parameters |
 | `rc_port` | (empty = `rc_input.yaml` port: `auto`) | `drone_motion:=rc`: serial device of the Pico that reads the transmitter receiver. `auto` finds the one `/dev/serial/by-id` entry named `usb-MicroPython_Board...` (error with the list if none or several) |
@@ -250,11 +250,12 @@ their own sim with `arm:=ur5` (their expected values are for the UR5).
 | `ros2 run ocean_sim2sim_policy fake_policy_server.py [--delay 0.18]` | fake openpi server (constant action chunks) to test the plumbing without a model | [`docs/policy.md`](docs/policy.md) |
 | `ros2 run ocean_sim2sim_gazebo check_drone_models.py` | SPRY+ models: `gz sdf`, resting pose vs Isaac Lab, ArUco render + OpenCV detection vs the model frame (own gz-sim, no ROS) | [`docs/spry_plus.md`](docs/spry_plus.md) 3 |
 | `python3 ocean_sim2sim_gazebo/scripts/import_isaac_drones.py --source <drone_grasp_rl> [--check]` | copy (or compare) the SPRY+ Gazebo models from drone_grasp_rl | [`docs/spry_plus.md`](docs/spry_plus.md) 2 |
+| `ros2 run ocean_sim2sim_drone check_px4.py [--arm rb10\|ur5] [--drone D]` | PX4 drone check (Gazebo version of the Isaac `check_px4.py`): air start, static hover RMS / tilt, presets, CLI goto, reset, motor stop (own headless sim) | [`docs/spry_plus.md`](docs/spry_plus.md) 4 |
 | `ros2 run ocean_sim2sim_drone drone_link_test.py --test hover` | drone plugin check without PX4 (`drone_mode:=fixed`) | [`docs/drone_px4.md`](docs/drone_px4.md) |
 | `ros2 run ocean_sim2sim_drone rc_watch.py [--port DEV]` | transmitter serial values and mapped sticks (no sim) | [`docs/teleop.md`](docs/teleop.md) |
 | `ros2 run ocean_sim2sim_recording record_run.py <name> --arm fixed\|scripted [--duration 900] [--wave-gain G] [--wave-direction-deg D]` | boat motion recording run for the ship motion predictor (own headless sim, mcap bag, meta.json, 100 Hz table) | [`docs/recording.md`](docs/recording.md) |
 | `ros2 run ocean_sim2sim_recording e2_sign_check.py` | frames and signs in calm water (gravity, bow up) | [`docs/recording.md`](docs/recording.md) |
-| `ros2 run ocean_sim2sim_follow follow_eval.py run <name> [--drone-motion static\|hover\|follow] [--follow-mode hold\|sweep] [--wind-speed S --wind-direction-deg D --wind-gust G] [--no-drone-wind] [--wave-gain G]` | boat drift, drone tilt / hover error, drone position relative to the robot base (reach box), tag detection (own headless sim); `table DIRS` compares runs | [`docs/tag_follow.md`](docs/tag_follow.md) |
+| `ros2 run ocean_sim2sim_follow follow_eval.py run <name> [--arm ur5\|rb10] [--drone D] [--drone-motion static\|hover\|follow] [--follow-mode hold\|sweep_y\|sweep_x] [--wind-speed S --wind-direction-deg D --wind-gust G] [--no-drone-wind] [--wave-gain G]` | boat drift, drone tilt / hover error, drone position relative to the robot base (reach box), tag detection (own headless sim); `table DIRS` compares runs | [`docs/tag_follow.md`](docs/tag_follow.md) |
 | `ros2 run ocean_sim2sim_follow check_follow.py` | offline checks of the follow chain (camera frames, synthetic tag detection, filter, follow logic; no sim) | [`docs/tag_follow.md`](docs/tag_follow.md) |
 
 ### Policy inference
@@ -339,7 +340,7 @@ Arm control: `gz_ros2_control` with `joint_trajectory_controller` (position) for
 | [`docs/ros2_control.md`](docs/ros2_control.md) | controllers, launch, swapping the arm |
 | [`docs/gain_tuning.md`](docs/gain_tuning.md) | position gain choice and overshoot (study notes, `drive_test.py`) |
 | [`docs/rb10.md`](docs/rb10.md) | RB10-1300E arm: import from drone_grasp_rl, start pose, `check_arm.py` results vs Isaac Sim |
-| [`docs/spry_plus.md`](docs/spry_plus.md) | SwellPro SPRY+ drone (plain / ArUco): import from drone_grasp_rl, `drone:=`, checks, PX4 values still to match |
+| [`docs/spry_plus.md`](docs/spry_plus.md) | SwellPro SPRY+ drone (plain / ArUco): import from drone_grasp_rl, `drone:=`, model checks, PX4 flight vs Isaac (`check_px4.py`), tag follow results |
 | [`docs/wrist_camera.md`](docs/wrist_camera.md) | D435i wrist camera: topics, intrinsics, frame timing |
 | [`docs/grasp.md`](docs/grasp.md) | gripper force / friction / collision shapes vs Isaac Sim (`grasp_test.py`) |
 | [`docs/scene.md`](docs/scene.md) | episode scene: drone model, drone positions, `/sim/reset`, `/sim/drone_kill` |
@@ -372,8 +373,8 @@ Same inputs as Isaac Sim; these result differences are kept and recorded, not tu
   step settle 0.121 s through the interface (Isaac <= 0.075 s at the joint); empty full close 65.0 deg (Isaac 64.1 - 64.3,
   fingers touch)
   ([`docs/rb10.md`](docs/rb10.md) 4, 5).
-- **SPRY+ flight values** (`drone:=spry_plus*`): the `flight.yaml` thrust model (Iris values scaled by mass) is not the
-  one Isaac Lab flies the SPRY+ with (`DRONE_FLIGHT["spry_plus"]`); to be matched before PX4 sim2sim with the SPRY+
+- **SPRY+ air start** (`drone:=spry_plus*`): same flight values and PX4 parameters as Isaac Lab (estimates, not measured);
+  static hover RMS 17 mm (Isaac 15 - 18 mm). Gazebo starts in the air from an anchor, Isaac takes off
   ([`docs/spry_plus.md`](docs/spry_plus.md) 4).
 - **Boat IMU**: VRX IMU sensor next to the robot base (100 Hz, noise) vs Isaac Sim `/base/imu` (120 Hz, no noise)
   ([`docs/drone_px4.md`](docs/drone_px4.md) 5).
