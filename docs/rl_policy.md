@@ -5,7 +5,8 @@ checkpoint) on the Gazebo ocean scene: WAM-V + RB10 + RH-P12-RN + wrist D456, SP
 evaluate the Isaac-trained policy under the Gazebo boat, arm and drone, and to tell grasp failures caused by
 uncertain base measurement apart from failures of the policy itself.
 
-Status: step 1 (offline port + parity check) done. The ROS node, the Gazebo wiring and the evaluation follow.
+Status: step 1 (offline port + parity check) and step 2 (ROS node, Gazebo wiring) done. Next: PX4 hover drone runs,
+the ArUco drone input, and the evaluation matrix.
 
 ## 1. What runs where
 
@@ -95,3 +96,66 @@ Found by the check and fixed: the judge timers must add up in float32 as in Isaa
 the 0.5 s confirmation time, but in float64 it falls short, so the confirmation came one step later.
 
 Not covered yet: the random parts of the measurement models are compared line by line only, not statistically.
+
+## 5. Running in Gazebo
+
+The node needs the boat and drone ground truth (`ground_truth:=true`) and the 120 Hz joint stream
+(`arm_command:=stream`):
+
+```bash
+# terminal 1: the scene
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py ground_truth:=true arm_command:=stream drone_motion:=static
+# terminal 2 (venv active): the policy node
+ros2 run ocean_sim2sim_rl rl_policy_node --ros-args -p checkpoint:=<run>/model_<n>.pt \
+    -p base_level:=L2 -p drone_source:=model -p log_dir:=~/rl_runs/t9_L2
+# terminal 3: per episode, reset the scene, then start
+ros2 service call /sim/reset std_srvs/srv/Trigger && ros2 service call /rl/start std_srvs/srv/Trigger
+```
+
+### Clock and timing
+
+- The 120 Hz ticks are the `/joint_state_broadcaster/joint_states` messages (240 Hz, one per physics step) whose
+  stamp is a multiple of 1/120 s. Each tick waits for the boat and drone ground truth with the same stamp.
+- The episode clock is the stamp. A tick without a message still advances the joint ramp, so the ramp keeps Isaac's
+  timing. A policy step that falls on a missed tick runs at the next tick.
+- Every 4th tick runs Isaac's step order: judge and terminations, then the actor input, the actor, and the action
+  (TCP target, IK, gripper latch). Every tick runs the joint ramp and the stabilization, then sends
+  `/joint_command = q_cmd + lead_time * qd_cmd`.
+- `lead_time` (27.8 ms) is the time constant of the Gazebo joints. The gz_ros2_control position interface has
+  proportional gain 0.15 per 240 Hz step, while Isaac's drives get the velocity target too. With the lead, the
+  tracking error stays under 1° in free motion.
+- Cost: 3 ms per tick on average and 11-18 ms at the 99th percentile (the policy steps). No ticks are missed. A first
+  version computed the full state on every tick and took 35 ms, so most ticks were dropped. Now the forward
+  kinematics of the gripper and camera run on policy steps only. The node also uses one torch thread and a
+  single-threaded executor.
+- The rest frame (Isaac: the platform's rest pose) is the mean position and heading of the arm base over the 5 s
+  before the episode. The L2 heave / yaw high-pass starts from the real past of the base (up to 60 s kept).
+
+Other parameters:
+
+| parameter | default | meaning |
+|---|---|---|
+| `seed` | 0 | measurement draws per episode: seed + 1000 x episode |
+| `kill_drone` | true | `/sim/drone_kill` when the judge confirms the grasp (Isaac: thrust cut) |
+| `test_action` | '' | plumbing checks instead of the actor: `zero` (arm still, gripper open) or `scripted` (steer onto the true grasp point, close) |
+| `log_dir` | '' | `episodes.jsonl` (one result per episode) and `episode_<n>_seed<s>.pt` (per policy step: input, action, joints, commands, phase, distance, poses) |
+
+`/rl/start` is refused when there is no ground truth, the protective stop is on, the base history is shorter than
+5 s, or another node publishes `/joint_command`. ROS 2 delivers a service request to every server of the name, so two
+policy nodes would both start.
+
+### First Gazebo runs (calm water, `drone_mode:=fixed`, t9 `model_3398`, L2 + model drone input, group A)
+
+| run | result |
+|---|---|
+| `test_action:=zero`, 2 episodes | time out as expected. Tracking error up to 0.36° and 0.15° (the yaw rule turns the wrist), 0 and 1 missed ticks |
+| `test_action:=scripted`, 3 episodes | 1 success: close at 0.57 s, confirmed at 2.47 s (angle 0.599 rad), held 1 s, slip 0.7 mm. 1 propeller strike and 1 drone collision (the scripted path ignores the propellers and the yaw) |
+| policy, 6 episodes | 0 successes: 3 closing timeouts, 1 slip, 1 protective stop, 1 time out without approach |
+
+The policy's approach is good: in 5 of the 6 episodes the TCP came within 2-6 mm of the grasp point before the
+close. The failures come from the fixed drone. `drone_mode:=fixed` welds the drone to a world anchor, so while the
+fingers close on the waist, the arm's small corrections (±5 mm per step) push against an immovable body. The fingers
+are pushed open again (0.5 -> 0.04 rad in one episode), and the arm's tracking error rises to 4.5° (the protective
+stop is at 5°). In Isaac the drone hovers on a controller and gives way. The slip failure is the same effect: at the
+kill the drone drops 1.2 cm in the closed fingers. **Policy runs therefore use the PX4 hover drone
+(`drone_motion:=static`). `drone_mode:=fixed` is for plumbing checks only.**

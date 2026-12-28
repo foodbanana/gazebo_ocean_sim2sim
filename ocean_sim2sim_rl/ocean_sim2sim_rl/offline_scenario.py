@@ -11,6 +11,7 @@ import math
 import torch
 
 from . import rot
+from .episode import RobotBodies as Bodies
 
 REST_POS = (1.0, 2.0, 0.5)
 REST_YAW = 0.3
@@ -71,31 +72,6 @@ def drone_pose(t):
     quat = rot.quat_mul(qr, _quat_rpy(0.0, 0.0, DRONE_YAW)[None])
     vel = rot.quat_apply(qr, torch.tensor([[vals[i][1] for i in range(3)]]))
     return pos, quat, vel, torch.zeros(1, 3)
-
-
-class Bodies:
-    """World poses and velocities of the robot bodies from the base state and the joints (FK and Jacobians of the
-    drone_grasp_rl kinematics class given)."""
-
-    def __init__(self, kin_cls, urdf, joint_names):
-        self.grip = kin_cls(urdf, 'link0', 'rh_p12_rn_base', joint_names)
-        self.cam = kin_cls(urdf, 'link0', 'wrist_camera', joint_names)
-
-    @staticmethod
-    def _body(kin, q, qd, bpos, bquat, bvel, bw):
-        p_b, r_b = kin.fk(q)
-        jac = kin.jacobian(q)[0]
-        v_b = (jac[:, :3] @ qd[..., None])[..., 0]
-        w_b = (jac[:, 3:] @ qd[..., None])[..., 0]
-        pos = bpos + rot.quat_apply(bquat, p_b)
-        quat = rot.quat_mul(bquat, rot.quat_from_matrix(r_b).float())
-        lin = bvel + torch.linalg.cross(bw, pos - bpos, dim=-1) + rot.quat_apply(bquat, v_b)
-        ang = bw + rot.quat_apply(bquat, w_b)
-        return pos, quat, lin, ang
-
-    def __call__(self, q, qd, bpos, bquat, bvel, bw):
-        return (self._body(self.grip, q, qd, bpos, bquat, bvel, bw),
-                self._body(self.cam, q, qd, bpos, bquat, bvel, bw))
 
 
 class GripperSim:

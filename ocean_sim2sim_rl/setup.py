@@ -20,6 +20,8 @@ setup(
     description='drone_grasp_rl v2 RL grasp policies on the Gazebo ocean scene.',
     license='Apache-2.0',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'rl_policy_node = ocean_sim2sim_rl.rl_policy_node:main',
+        ],
     },
 )

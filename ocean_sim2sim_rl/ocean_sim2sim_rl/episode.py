@@ -57,6 +57,32 @@ class State:
     extra: dict = field(default_factory=dict)
 
 
+class RobotBodies:
+    """World poses and velocities of the gripper body and the wrist camera from the arm base state and the joints
+    (FK and Jacobians of the drone_grasp_rl kinematics; ``kin_cls(urdf, base, tip, joint_names)``)."""
+
+    def __init__(self, kin_cls, urdf, joint_names, base_link='link0', gripper_body='rh_p12_rn_base',
+                 camera_body='wrist_camera'):
+        self.grip = kin_cls(urdf, base_link, gripper_body, joint_names)
+        self.cam = kin_cls(urdf, base_link, camera_body, joint_names)
+
+    @staticmethod
+    def _body(kin, q, qd, bpos, bquat, bvel, bw):
+        p_b, r_b = kin.fk(q)
+        jac = kin.jacobian(q)[0]
+        v_b = (jac[:, :3] @ qd[..., None])[..., 0]
+        w_b = (jac[:, 3:] @ qd[..., None])[..., 0]
+        pos = bpos + rot.quat_apply(bquat, p_b)
+        quat = rot.quat_mul(bquat, rot.quat_from_matrix(r_b).float())
+        lin = bvel + torch.linalg.cross(bw, pos - bpos, dim=-1) + rot.quat_apply(bquat, v_b)
+        ang = bw + rot.quat_apply(bquat, w_b)
+        return pos, quat, lin, ang
+
+    def __call__(self, q, qd, bpos, bquat, bvel, bw):
+        return (self._body(self.grip, q, qd, bpos, bquat, bvel, bw),
+                self._body(self.cam, q, qd, bpos, bquat, bvel, bw))
+
+
 class Judge:
     """judge.grasp_judge for one env (call :meth:`step` once per policy step, after the physics steps)."""
 

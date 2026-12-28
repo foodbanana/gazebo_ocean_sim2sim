@@ -18,7 +18,9 @@
 #   drone_motion:=follow (PX4): the drone follows the boat by the deck AprilTag with its own camera (ocean_sim2sim_follow
 #   tag_follow_node, docs/tag_follow.md); drone_camera:=true without follow = the camera + the node watching the tag only.
 #   ground_truth:=true adds the boat ground truth (GroundTruthPublisher on wamv/base_link, every physics step) on
-#   /sim/boat_ground_truth (nav_msgs/Odometry), docs/recording.md.
+#   /sim/boat_ground_truth (nav_msgs/Odometry), docs/recording.md, and the same for the drone body on
+#   /sim/drone_ground_truth (the plugin added to a temporary copy of the drone model).
+#   arm_command:=stream: /joint_command applied on arrival, interpolated over 1/120 s (RL policy node, docs/rl_policy.md).
 #      It exits on an invalid command -> the whole launch shuts down (no silent fallback).
 
 import os
@@ -120,6 +122,9 @@ def launch(context, *args, **kwargs):
     if ground_truth not in ('true', 'false'):
         raise RuntimeError(f"ground_truth must be true or false: {arg('ground_truth')}")
     ground_truth = ground_truth == 'true'
+    arm_command = arg('arm_command').lower()
+    if arm_command not in ('loop', 'stream'):
+        raise RuntimeError(f"arm_command must be loop or stream: {arg('arm_command')}")
 
     # operator views (Side / Top cameras + GUI panels, not recorded; Isaac Sim --aux-views: on with the GUI by default)
     headless = arg('headless').lower() in ('true', '1', 'yes')
@@ -201,26 +206,34 @@ def launch(context, *args, **kwargs):
         package='ocean_sim2sim_interface',
         executable='interface_node',
         output='screen',
-        parameters=[interface_config])
+        # arm_command stream: /joint_command applied on arrival, interpolated over one 120 Hz period (a 120 Hz joint
+        # target stream, the RL policy node ocean_sim2sim_rl); loop = Isaac Sim app loop (30 Hz, interface config)
+        parameters=[interface_config] + ([{'commands_on_loop': False, 'arm.command_interp_time': STREAM_INTERP}]
+                                         if arm_command == 'stream' else []))
     stop_on_interface_exit = RegisterEventHandler(OnProcessExit(
         target_action=interface,
         on_exit=[EmitEvent(event=Shutdown(reason='ocean_sim2sim_interface exited'))]))
 
-    # drone camera for the tag follow: the drone model with the camera sensor in a temporary file (scene spawns it)
+    # drone model additions in a temporary file (the scene spawns it; the copied model files stay unchanged):
+    # the camera for the tag follow, the ground truth publisher (ground_truth:=true)
     drone_sdf_path = None       # temporary file to remove at the end
     drone_sdf = drone_model     # what the scene spawns
-    if cam:
-        # imported here: ocean_sim2sim_follow is only needed with the drone camera (and it depends on
-        # ocean_sim2sim_recording, which depends on this package: not a declared dependency, no cycle)
-        from ocean_sim2sim_follow import camera as follow_camera
-        follow_config = arg('follow_config') or os.path.join(
-            get_package_share_directory('ocean_sim2sim_follow'), 'config', 'tag_follow.yaml')
-        fcfg = follow_camera.load_config(follow_config)
+    if cam or (ground_truth and arg('drone_mode') != 'none'):
         with open(drone_model, encoding='utf-8') as f:
-            sdf_with_camera = follow_camera.add_to_model(f.read(), fcfg['camera'])
+            sdf = f.read()
+        if cam:
+            # imported here: ocean_sim2sim_follow is only needed with the drone camera (and it depends on
+            # ocean_sim2sim_recording, which depends on this package: not a declared dependency, no cycle)
+            from ocean_sim2sim_follow import camera as follow_camera
+            follow_config = arg('follow_config') or os.path.join(
+                get_package_share_directory('ocean_sim2sim_follow'), 'config', 'tag_follow.yaml')
+            fcfg = follow_camera.load_config(follow_config)
+            sdf = follow_camera.add_to_model(sdf, fcfg['camera'])
+        if ground_truth:
+            sdf = add_ground_truth(sdf, DRONE_GROUND_TRUTH_GZ)
         fd, drone_sdf_path = tempfile.mkstemp(prefix='ocean_sim2sim_drone_', suffix='.sdf')
         with os.fdopen(fd, 'w') as f:
-            f.write(sdf_with_camera)
+            f.write(sdf)
         drone_sdf = drone_sdf_path
 
     # remove the temporary URDF (and drone model) when the launch ends (Ctrl+C or Gazebo closed)
@@ -259,7 +272,8 @@ def launch(context, *args, **kwargs):
                    '/sim/robot_contacts@std_msgs/msg/String[gz.msgs.StringMsg',
                    # boat IMU (stock VRX WAM-V IMU: pose, 100 Hz, noise) -> /base/imu (Isaac Sim moving-base topic)
                    f'{imu_gz}@sensor_msgs/msg/Imu[gz.msgs.IMU']
-                  + ([f'{GROUND_TRUTH_GZ}@nav_msgs/msg/Odometry[gz.msgs.Odometry'] if ground_truth else []),
+                  + ([f'{GROUND_TRUTH_GZ}@nav_msgs/msg/Odometry[gz.msgs.Odometry',
+                      f'{DRONE_GROUND_TRUTH_GZ}@nav_msgs/msg/Odometry[gz.msgs.Odometry'] if ground_truth else []),
         remappings=[('/model/wamv/odometry', '/sim/boat_odometry'), (imu_gz, '/base/imu')],
         parameters=[{'use_sim_time': True}])
     scene = Node(
@@ -312,6 +326,21 @@ def launch(context, *args, **kwargs):
 
 
 GROUND_TRUTH_GZ = '/sim/boat_ground_truth'     # gz topic = ROS topic (GroundTruthPublisher, ground_truth:=true)
+DRONE_GROUND_TRUTH_GZ = '/sim/drone_ground_truth'   # the same for the drone body (ground_truth:=true)
+STREAM_INTERP = 1.0 / 120.0    # [s] arm_command stream: interpolation of each /joint_command (one 120 Hz period)
+
+
+def add_ground_truth(model_sdf, topic, link='body'):
+    """Drone model SDF text with the GroundTruthPublisher (ocean_sim2sim_gz_plugins) on ``link``: pose and body-frame
+    velocity every physics step on ``topic``."""
+    if f'<link name="{link}">' not in model_sdf:
+        raise RuntimeError(f'drone model has no <link name="{link}"> for the ground truth')
+    end = model_sdf.rfind('</model>')
+    if end < 0:
+        raise RuntimeError('drone model: no </model>')
+    plugin = (f'    <plugin filename="OceanSim2simGroundTruthPublisher" name="ocean_sim2sim::GroundTruthPublisher">\n'
+              f'      <link_name>{link}</link_name>\n      <topic>{topic}</topic>\n    </plugin>\n  ')
+    return model_sdf[:end] + plugin + model_sdf[end:]
 
 
 def _windy(world, speed, gust):
@@ -366,8 +395,12 @@ def generate_launch_description():
                                'velocity), false = wind on the boat only. docs/drone_px4.md 9'),
         ('drone_mode', 'px4', 'px4 = PX4 SITL flies the drone (venv + PX4-Autopilot needed); fixed = held on a world '
                               'anchor; none = no drone (boat motion recordings)'),
-        ('ground_truth', 'false', 'true = boat ground truth pose / body-frame velocity every physics step on '
-                                  '/sim/boat_ground_truth (nav_msgs/Odometry), docs/recording.md'),
+        ('ground_truth', 'false', 'true = boat (and drone body) ground truth pose / body-frame velocity every physics '
+                                  'step on /sim/boat_ground_truth, /sim/drone_ground_truth (nav_msgs/Odometry), '
+                                  'docs/recording.md'),
+        ('arm_command', 'loop', 'loop = /joint_command applied once per 30 Hz loop tick (Isaac Sim app loop); stream = '
+                                'applied on arrival, interpolated over 1/120 s (the 120 Hz stream of the RL policy '
+                                'node, docs/rl_policy.md)'),
         ('drone_motion', 'hover', 'px4: static, hover (sine around the hover point, Isaac Sim collection setting), rc '
                                   '(real transmitter via the Pico serial device after the air start, docs/teleop.md) or '
                                   'follow (the drone follows the boat by the deck AprilTag, docs/tag_follow.md)'),

@@ -20,7 +20,7 @@ Detailed notes (design, measurements, decisions) are in [`docs/`](#documentation
 | Gazebo | Harmonic (the ROS 2 Jazzy `ros_gz` vendor packages) |
 | VRX | [osrf/vrx](https://github.com/osrf/vrx) branch `jazzy`, in the **same colcon workspace** |
 | PX4 (default drone mode) | [PX4-Autopilot](https://github.com/PX4/PX4-Autopilot) **v1.16.0**, built with `make px4_sitl_default none`. Not needed with `drone_mode:=fixed` |
-| Python venv | `~/vrx_ws/.venv` for `pymavlink` (PX4 drone) and `openpi-client` (policy client). The system Python is not touched |
+| Python venv | `~/vrx_ws/.venv` for `pymavlink` (PX4 drone), `openpi-client` (policy client) and `torch` (CPU, RL policy node). The system Python is not touched |
 | Policy server | an [openpi](https://github.com/Physical-Intelligence/openpi) policy server (`scripts/serve_policy.py`), **not part of this repository** (only for policy runs) |
 
 ROS 2 / Gazebo packages (all declared in the `package.xml` files, so `rosdep install` below installs them):
@@ -71,10 +71,13 @@ python3 -m venv --system-site-packages .venv && touch .venv/COLCON_IGNORE
 # AprilTag detector for the drone tag follow (ocean_sim2sim_follow, drone_motion:=follow)
 .venv/bin/python -m pip install pupil-apriltags==1.0.4.post11
 #   (or from a local openpi clone / your fork: .venv/bin/python -m pip install -e <openpi>/packages/openpi-client)
+# RL policy node (ocean_sim2sim_rl, docs/rl_policy.md): CPU torch
+.venv/bin/python -m pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
 
-# build with the venv active, so the Python entry points use the venv interpreter
+# build with the venv active and colcon run by the venv Python, so the Python entry points use the venv interpreter
+# (a plain `colcon build` writes #!/usr/bin/python3 into ament_python entry points: no torch there)
 source .venv/bin/activate
-colcon build --merge-install --symlink-install
+python3 -m colcon build --merge-install --symlink-install
 source install/setup.bash
 ```
 
@@ -114,7 +117,8 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `wind_gust` | (empty = world file value, 0) | gust standard deviation [m/s] (time constant 2 s, fixed seed) |
 | `drone_wind` | `true` | `drone_mode:=px4`: `true` = the drone gets the same wind as the boat, `false` = wind on the boat only ([`docs/drone_px4.md`](docs/drone_px4.md) 9) |
 | `drone_mode` | `px4` | `px4`: PX4 SITL v1.16.0 flies the drone (venv + PX4-Autopilot needed). `fixed`: drone held still on a world-fixed anchor. `none`: no drone (boat motion recordings) |
-| `ground_truth` | `false` | `true`: boat ground truth (pose, body-frame velocity) every physics step on `/sim/boat_ground_truth` ([`docs/recording.md`](docs/recording.md)) |
+| `ground_truth` | `false` | `true`: boat and drone body ground truth (pose, body-frame velocity) every physics step on `/sim/boat_ground_truth`, `/sim/drone_ground_truth` ([`docs/recording.md`](docs/recording.md)) |
+| `arm_command` | `loop` | `loop`: `/joint_command` applied once per 30 Hz loop tick (Isaac Sim app loop). `stream`: applied on arrival, interpolated over 1/120 s (the RL policy node, [`docs/rl_policy.md`](docs/rl_policy.md)) |
 | `drone_motion` | `hover` | `px4` only. `static`: hold the hover point. `hover`: sine motion around it (Isaac Sim data collection setting). `rc`: a pilot flies it with the real transmitter after the air start ([`docs/teleop.md`](docs/teleop.md)). `follow`: the drone follows the boat by the AprilTag with its own camera ([`docs/tag_follow.md`](docs/tag_follow.md)) |
 | `follow_mode` | `hold` | `drone_motion:=follow`: `hold` = keep the hover point relative to the tag; `sweep_y` = back and forth left-right of the boat at constant speed (±0.15 m, 0.10 m/s, `tag_follow.yaml` follow.sweep; old name `sweep`); `sweep_x` = the same front-back (±0.08 m, follow.sweep_x) |
 | `drone_camera` | (empty = on with `follow`) | camera on the drone (`px4` only). `true` without `follow`: the follow node only watches the tag (detection / filter logged, drone not moved) |
@@ -318,6 +322,7 @@ Without the devices: `ros2 run ocean_sim2sim_teleop check_xr_teleop.py` (scripte
 | `ocean_sim2sim_policy` | openpi policy client (port of the Isaac Sim client: observation pairing, action chunks at 60 Hz, safety limits), fake server, offline test |
 | `ocean_sim2sim_recording` | boat motion recordings for the ship motion predictor: `record_run.py` (one run in one command), `arm_motion_node.py` (fixed / scripted capture-like arm motion), `bag_to_table.py` (exact 100 Hz table), `e2_sign_check.py` |
 | `ocean_sim2sim_follow` | drone follows the boat by the deck AprilTag (sim only): drone camera (`camera.py`), boat Kalman filter (`tagfilter.py`), follow logic (`follow.py`), `tag_follow_node.py` (pupil-apriltags -> PX4 setpoints), `follow_eval.py`, `check_follow.py` |
+| `ocean_sim2sim_rl` | drone_grasp_rl v2 RL grasp policies (Isaac Lab / RSL-RL checkpoints): `rl_policy_node` (120 Hz joint stream, 30 Hz policy), the Isaac task's input, action, judge and terminations ported line by line, `scripts/check_rl_offline.py` (parity with drone_grasp_rl itself), `scripts/import_isaac_rl.py` ([`docs/rl_policy.md`](docs/rl_policy.md)) |
 | `ocean_sim2sim_teleop` | PICO VR arm teleop node (port of the Isaac Sim `xr_teleop_node`: One Euro filter, differential IK from `/robot_description`, controller buttons), episode recorder `record_toggle.py`, `plot_bag_imu.py`, headset-less test |
 
 ### Boat with an arm
@@ -353,6 +358,7 @@ Arm control: `gz_ros2_control` with `joint_trajectory_controller` (position) for
 | [`docs/grasp_demo.md`](docs/grasp_demo.md) | scripted drone grasp demo and judge (`grasp_demo.py`), results |
 | [`docs/waves.md`](docs/waves.md) | wave settings and measured base motion per wave gain, comparison with the Isaac Sim moving base |
 | [`docs/policy.md`](docs/policy.md) | openpi policy client (`policy_client_node.py`) |
+| [`docs/rl_policy.md`](docs/rl_policy.md) | drone_grasp_rl v2 RL policy node: port, offline parity check, Gazebo runs, base / drone input matrix |
 | [`docs/regression.md`](docs/regression.md) | one-command regression suite (`regression.py`), checks and expected values |
 | [`docs/apriltag.md`](docs/apriltag.md) | AprilTag plate on the boat deck (for a later drone-follows-boat option) |
 | [`docs/teleop.md`](docs/teleop.md) | PICO VR arm teleop, transmitter drone teleop, episode recording, IMU plots |
