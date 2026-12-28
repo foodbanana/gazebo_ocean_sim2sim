@@ -2,7 +2,7 @@
 
 작성: 2026-11-02 · 패키지 `ocean_sim2sim_gazebo` (드론 모델), `ocean_sim2sim_interface` (`scene_node`)
 
-**드론 (Iris 0.75 배)** 과 에피소드 서비스. `drone_mode:=fixed` = world 고정 호버 (이 문서), 기본 `drone_mode:=px4` = PX4 SITL 이 날림 (`docs/drone_px4.md`). Isaac Sim 드론 파지 씬과 같은 드론·위치·서비스를 쓴다.
+**드론 (Iris 0.75 배; RB10 기본은 SPRY+, [`spry_plus.md`](spry_plus.md))** 과 에피소드 서비스. `drone_mode:=fixed` = world 고정 호버 (이 문서), 기본 `drone_mode:=px4` = PX4 SITL 이 날림 (`docs/drone_px4.md`). Isaac Sim 드론 파지 씬과 같은 드론·위치·서비스를 쓴다.
 
 ---
 

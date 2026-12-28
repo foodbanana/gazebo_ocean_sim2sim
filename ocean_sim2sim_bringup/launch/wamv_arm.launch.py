@@ -3,6 +3,8 @@
 #   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py               # RB10-1300E + RH-P12-RN + D456 (default arm)
 #   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5      # UR5 + RH-P12-RN + D435i
 #   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5 xacro_args:="kinematics_params:=/path/to/calib.yaml"
+#   ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone:=spry_plus   # drone (default of the arm: rb10 -> spry_plus_aruco,
+#                                                                         # ur5 -> iris)
 #
 # Steps:
 #   1. xacro -> one URDF file (used for both Gazebo spawn and robot_state_publisher)
@@ -25,6 +27,8 @@ import shlex
 import subprocess
 import tempfile
 
+import yaml
+
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -42,13 +46,36 @@ from launch_ros.actions import Node
 # Arm presets (arm:=..., default rb10): description package + its files, and the interface config. ur5 = the defaults
 # of wamv_with_arm.urdf.xacro (no xacro args). Another arm: a description package like these + an interface config.
 ARMS = {
-    'ur5': {'pkg': 'ur5_rh_p12_description', 'xacro': None, 'interface': 'ur5_rh_p12_interface.yaml'},
+    'ur5': {'pkg': 'ur5_rh_p12_description', 'xacro': None, 'interface': 'ur5_rh_p12_interface.yaml', 'drone': 'iris'},
     'rb10': {'pkg': 'rb10_1300e_rh_p12_description', 'interface': 'rb10_1300e_rh_p12_interface.yaml',
+             'drone': 'spry_plus_aruco',
              'xacro': {'arm_xacro': 'urdf/rb10_1300e_rh_p12_d456.urdf.xacro', 'arm_root_link': 'link0',
                        'arm_ros2_control_xacro': 'urdf/rb10_1300e_rh_p12.ros2_control.xacro',
                        'arm_controllers_yaml': 'config/ros2_controllers.yaml',
                        'arm_gazebo_xacro': 'urdf/rb10_1300e_rh_p12.gazebo.xacro'}},
 }
+
+
+# Drone presets (drone:=..., default of the arm preset): model folder in ocean_sim2sim_gazebo/models (same links, plugins
+# and topics for all) and its flight file (mass properties + thrust model + PX4 airframe values, read by the PX4 bridge).
+# iris = Isaac Sim v1 Iris 0.75x; spry_plus / spry_plus_aruco = SwellPro SPRY+ (+ ArUco sticker under the body), copied
+# from drone_grasp_rl by ocean_sim2sim_gazebo/scripts/import_isaac_drones.py (docs/spry_plus.md)
+DRONES = {
+    'iris': {'model': 'iris_075', 'flight': 'meshes/collision_isaac/isaac_flight.yaml'},
+    'spry_plus': {'model': 'spry_plus', 'flight': 'flight.yaml'},
+    'spry_plus_aruco': {'model': 'spry_plus_aruco', 'flight': 'flight.yaml'},
+}
+
+
+def drone_preset(name):
+    """(model.sdf path, flight file path, total mass [kg]) of a drone preset."""
+    if name not in DRONES:
+        raise RuntimeError(f"drone must be one of {sorted(DRONES)}: {name}")
+    d = os.path.join(get_package_share_directory('ocean_sim2sim_gazebo'), 'models', DRONES[name]['model'])
+    flight = os.path.join(d, DRONES[name]['flight'])
+    with open(flight, encoding='utf-8') as f:
+        mass = float(yaml.safe_load(f)['mass'])
+    return os.path.join(d, 'model.sdf'), flight, mass
 
 
 def arm_preset(name):
@@ -103,6 +130,8 @@ def launch(context, *args, **kwargs):
     arm_xargs, iface_default, bridge_default = arm_preset(arg('arm'))
     interface_config = arg('interface_config') or iface_default
     bridge_config = arg('bridge_config') or bridge_default
+    drone_name = arg('drone') or ARMS[arg('arm')]['drone']
+    drone_model, drone_flight, drone_mass = drone_preset(drone_name)
 
     # 1. one URDF for everything
     xacro_cmd = (['xacro', arg('xacro_file')] + arm_xargs + shlex.split(arg('xacro_args'))
@@ -160,7 +189,8 @@ def launch(context, *args, **kwargs):
         on_exit=[EmitEvent(event=Shutdown(reason='ocean_sim2sim_interface exited'))]))
 
     # drone camera for the tag follow: the drone model with the camera sensor in a temporary file (scene spawns it)
-    drone_sdf_path = None
+    drone_sdf_path = None       # temporary file to remove at the end
+    drone_sdf = drone_model     # what the scene spawns
     if cam:
         # imported here: ocean_sim2sim_follow is only needed with the drone camera (and it depends on
         # ocean_sim2sim_recording, which depends on this package: not a declared dependency, no cycle)
@@ -168,12 +198,12 @@ def launch(context, *args, **kwargs):
         follow_config = arg('follow_config') or os.path.join(
             get_package_share_directory('ocean_sim2sim_follow'), 'config', 'tag_follow.yaml')
         fcfg = follow_camera.load_config(follow_config)
-        model = os.path.join(get_package_share_directory('ocean_sim2sim_gazebo'), 'models', 'iris_075', 'model.sdf')
-        with open(model, encoding='utf-8') as f:
-            drone_sdf = follow_camera.add_to_model(f.read(), fcfg['camera'])
+        with open(drone_model, encoding='utf-8') as f:
+            sdf_with_camera = follow_camera.add_to_model(f.read(), fcfg['camera'])
         fd, drone_sdf_path = tempfile.mkstemp(prefix='ocean_sim2sim_drone_', suffix='.sdf')
         with os.fdopen(fd, 'w') as f:
-            f.write(drone_sdf)
+            f.write(sdf_with_camera)
+        drone_sdf = drone_sdf_path
 
     # remove the temporary URDF (and drone model) when the launch ends (Ctrl+C or Gazebo closed)
     def remove_urdf(_context):
@@ -221,7 +251,9 @@ def launch(context, *args, **kwargs):
         parameters=[interface_config, {'world': world, 'drone_mode': arg('drone_mode'),
                                               'drone_motion': arg('drone_motion'), 'hover_preset': arg('hover_preset'),
                                               'follow_mode': arg('follow_mode'), 'tag_observe': cam and not follow,
-                                              **({'drone_sdf': drone_sdf_path} if drone_sdf_path else {})}])
+                                              'drone_sdf': drone_sdf,
+                                              # PX4 air start: release the anchor when the rotor thrust holds the weight
+                                              'px4_release_thrust': drone_mass * 9.81}])
     nodes = [cleanup, sim, rsp, spawner, interface, stop_on_interface_exit, sensor_bridge, scene_bridge, scene]
     if arg('drone_mode') == 'px4':
         drone_wind = arg('drone_wind').lower()
@@ -238,6 +270,7 @@ def launch(context, *args, **kwargs):
             executable='px4_bridge_node.py',
             output='screen',
             parameters=[{'px4_dir': arg('px4_dir'), 'prop_spin': arg('prop_spin').lower() in ('true', '1', 'yes'),
+                         'flight_config': drone_flight,
                          # drone_motion rc: the real transmitter flies the drone after the air start (docs/teleop.md)
                          'rc': arg('drone_motion') == 'rc', 'rc_port': arg('rc_port'),
                          'hover_thrust': hover_thrust, 'wind': drone_wind}]))
@@ -288,6 +321,9 @@ def generate_launch_description():
         ('arm', 'rb10', 'arm on the deck: rb10 (RB10-1300E + wrist mount v2 + RH-P12-RN + D456, '
                         'rb10_1300e_rh_p12_description) or ur5 (UR5 + RH-P12-RN + D435i). Sets the arm xacro '
                         'args, interface_config and bridge_config (each can still be given)'),
+        ('drone', '', 'drone to grasp: iris (Isaac Sim v1 Iris 0.75x), spry_plus (SwellPro SPRY+) or spry_plus_aruco '
+                      '(SPRY+ with an ArUco sticker under the body); empty = of the arm (rb10: spry_plus_aruco, ur5: iris). '
+                      'docs/spry_plus.md'),
         ('interface_config', '', 'ocean_sim2sim_interface parameters (arm joints, gripper, scene); empty = of the arm'),
         ('bridge_config', '', 'ros_gz_bridge config for the arm sensors; empty = of the arm'),
         ('xacro_file', default_xacro, 'Boat + arm description'),

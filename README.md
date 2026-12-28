@@ -92,6 +92,7 @@ Remove the venv by deleting `~/vrx_ws/.venv` (nothing else is installed). Leave 
 # ocean + WAM-V + RB10-1300E / RH-P12-RN / D456 + controllers + interface + PX4 drone (all defaults)
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py arm:=ur5                  # UR5 / RH-P12-RN / D435i (the UR5 test tools below)
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone:=spry_plus          # drone: default of the arm (rb10: SPRY+ with ArUco, ur5: Iris)
 
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py world:=empty_ocean_calm   # no waves (tests, grasp demo)
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_mode:=fixed         # no PX4 / venv needed: drone held on a world anchor
@@ -124,7 +125,8 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `aux_views` | (empty = on with the GUI) | operator views `Side view` / `Top view` docked in the GUI (cameras on the robot base, Isaac Sim aux viewports; not recorded). `false` = off ([`docs/teleop.md`](docs/teleop.md)) |
 | `aux_views_rate` | `15` | aux view camera rate [Hz] |
 | `px4_dir` | `~/PX4-Autopilot` | PX4-Autopilot v1.16.0 directory (built with `make px4_sitl_default none`) |
-| `arm` | `rb10` | arm preset: `rb10` (RB10-1300E + mount v2 + RH-P12-RN + D456, [`docs/rb10.md`](docs/rb10.md)) or `ur5` (UR5 + RH-P12-RN + D435i); sets the arm xacro args, `interface_config` and `bridge_config` |
+| `arm` | `rb10` | arm preset: `rb10` (RB10-1300E + mount v2 + RH-P12-RN + D456, [`docs/rb10.md`](docs/rb10.md)) or `ur5` (UR5 + RH-P12-RN + D435i); sets the arm xacro args, `interface_config`, `bridge_config` and the default `drone` |
+| `drone` | (empty = of the `arm`: `rb10` → `spry_plus_aruco`, `ur5` → `iris`) | drone to grasp: `iris` (Isaac Sim v1 Iris 0.75x), `spry_plus` (SwellPro SPRY+), `spry_plus_aruco` (SPRY+ with an ArUco sticker under the body); sets the model, the PX4 flight file, the drone camera model and the air start release thrust ([`docs/spry_plus.md`](docs/spry_plus.md)) |
 | `xacro_file` | `ocean_sim2sim_description/urdf/wamv_with_arm.urdf.xacro` | boat + arm description |
 | `xacro_args` | (empty) | extra xacro args (table below), e.g. `xacro_args:="collision_meshes:=convex"` |
 | `interface_config` | (empty = of the `arm`: `ocean_sim2sim_interface/config/ur5_rh_p12_interface.yaml`, `rb10_1300e_rh_p12_interface.yaml`) | interface / scene node parameters (joints, gripper, protective stop, drone targets, reset) |
@@ -246,6 +248,8 @@ their own sim with `arm:=ur5` (their expected values are for the UR5).
 | `ros2 run ocean_sim2sim_bringup regression.py [--quick] [--only grip,pstop,demo,waves]` | one-command regression suite (own headless bringups, ~10 min, `--quick` ~5 min); exit code 0 = all PASS | [`docs/regression.md`](docs/regression.md) |
 | `ros2 run ocean_sim2sim_policy policy_client_node.py --reset --episodes 5 --duration 30` | policy client only (same CLI as the Isaac Sim client, no judge) | [`docs/policy.md`](docs/policy.md) |
 | `ros2 run ocean_sim2sim_policy fake_policy_server.py [--delay 0.18]` | fake openpi server (constant action chunks) to test the plumbing without a model | [`docs/policy.md`](docs/policy.md) |
+| `ros2 run ocean_sim2sim_gazebo check_drone_models.py` | SPRY+ models: `gz sdf`, resting pose vs Isaac Lab, ArUco render + OpenCV detection vs the model frame (own gz-sim, no ROS) | [`docs/spry_plus.md`](docs/spry_plus.md) 3 |
+| `python3 ocean_sim2sim_gazebo/scripts/import_isaac_drones.py --source <drone_grasp_rl> [--check]` | copy (or compare) the SPRY+ Gazebo models from drone_grasp_rl | [`docs/spry_plus.md`](docs/spry_plus.md) 2 |
 | `ros2 run ocean_sim2sim_drone drone_link_test.py --test hover` | drone plugin check without PX4 (`drone_mode:=fixed`) | [`docs/drone_px4.md`](docs/drone_px4.md) |
 | `ros2 run ocean_sim2sim_drone rc_watch.py [--port DEV]` | transmitter serial values and mapped sticks (no sim) | [`docs/teleop.md`](docs/teleop.md) |
 | `ros2 run ocean_sim2sim_recording record_run.py <name> --arm fixed\|scripted [--duration 900] [--wave-gain G] [--wave-direction-deg D]` | boat motion recording run for the ship motion predictor (own headless sim, mcap bag, meta.json, 100 Hz table) | [`docs/recording.md`](docs/recording.md) |
@@ -299,7 +303,7 @@ Without the devices: `ros2 run ocean_sim2sim_teleop check_xr_teleop.py` (scripte
 | Package | Contents |
 |---|---|
 | `ocean_sim2sim_bringup` | `wamv_arm.launch.py` (ocean + WAM-V with the arm + controllers + interface + scene + PX4 bridge), test tools `drive_test.py`, `grasp_test.py`, `grasp_demo.py`, `regression.py`, `check_arm.py` and their configs |
-| `ocean_sim2sim_gazebo` | worlds `empty_ocean` / `empty_ocean_calm` (VRX Coast Waves only, no terrain, DART + Bullet), `empty_ocean.launch.py`, the drone model `iris_075` (Isaac Sim drone: Iris scaled 0.75, 0.8 kg) and its build / export scripts |
+| `ocean_sim2sim_gazebo` | worlds `empty_ocean` / `empty_ocean_calm` (VRX Coast Waves only, no terrain, DART + Bullet), `empty_ocean.launch.py`, the drone models `iris_075` (Isaac Sim drone: Iris scaled 0.75, 0.8 kg) with its build / export scripts and `spry_plus` / `spry_plus_aruco` (SwellPro SPRY+, 0.758 kg, from drone_grasp_rl by `scripts/import_isaac_drones.py`, [`docs/spry_plus.md`](docs/spry_plus.md)) |
 | `ocean_sim2sim_description` | WAM-V (VRX hull, hydrodynamics, 2 aft thrusters, IMU) with a pluggable robot arm on the deck |
 | `ur5_rh_p12_description` | UR5 (CB3) + ROBOTIS RH-P12-RN(A) gripper + RealSense D435i wrist camera as one URDF, its `ros2_control` / Gazebo xacros, controller and bridge configs, Isaac Sim convex collision hulls |
 | `rb10_1300e_rh_p12_description` | RB10-1300E + wrist mount v2 + RH-P12-RN(A) + RealSense D456 (`arm:=rb10`), generated from the drone_grasp_rl asset by `scripts/import_assembly.py`, its `ros2_control` / Gazebo xacros, controller and bridge configs ([`docs/rb10.md`](docs/rb10.md)) |
@@ -335,6 +339,7 @@ Arm control: `gz_ros2_control` with `joint_trajectory_controller` (position) for
 | [`docs/ros2_control.md`](docs/ros2_control.md) | controllers, launch, swapping the arm |
 | [`docs/gain_tuning.md`](docs/gain_tuning.md) | position gain choice and overshoot (study notes, `drive_test.py`) |
 | [`docs/rb10.md`](docs/rb10.md) | RB10-1300E arm: import from drone_grasp_rl, start pose, `check_arm.py` results vs Isaac Sim |
+| [`docs/spry_plus.md`](docs/spry_plus.md) | SwellPro SPRY+ drone (plain / ArUco): import from drone_grasp_rl, `drone:=`, checks, PX4 values still to match |
 | [`docs/wrist_camera.md`](docs/wrist_camera.md) | D435i wrist camera: topics, intrinsics, frame timing |
 | [`docs/grasp.md`](docs/grasp.md) | gripper force / friction / collision shapes vs Isaac Sim (`grasp_test.py`) |
 | [`docs/scene.md`](docs/scene.md) | episode scene: drone model, drone positions, `/sim/reset`, `/sim/drone_kill` |
@@ -367,6 +372,9 @@ Same inputs as Isaac Sim; these result differences are kept and recorded, not tu
   step settle 0.121 s through the interface (Isaac <= 0.075 s at the joint); empty full close 65.0 deg (Isaac 64.1 - 64.3,
   fingers touch)
   ([`docs/rb10.md`](docs/rb10.md) 4, 5).
+- **SPRY+ flight values** (`drone:=spry_plus*`): the `flight.yaml` thrust model (Iris values scaled by mass) is not the
+  one Isaac Lab flies the SPRY+ with (`DRONE_FLIGHT["spry_plus"]`); to be matched before PX4 sim2sim with the SPRY+
+  ([`docs/spry_plus.md`](docs/spry_plus.md) 4).
 - **Boat IMU**: VRX IMU sensor next to the robot base (100 Hz, noise) vs Isaac Sim `/base/imu` (120 Hz, no noise)
   ([`docs/drone_px4.md`](docs/drone_px4.md) 5).
 
@@ -387,3 +395,6 @@ This repository: **Apache-2.0** (see [`LICENSE`](LICENSE)). Third-party parts ke
 
 The UR5 visual meshes, the D435i model and the WAM-V are not copied: they come from the installed `ur_description`,
 `realsense2_description` and VRX packages.
+
+The SPRY+ drone models (`ocean_sim2sim_gazebo/models/spry_plus*`, copied from drone_grasp_rl) are the author's own work
+(measurements and photos, no third-party geometry) and are released under this repository's Apache-2.0 (`SOURCE.md`).

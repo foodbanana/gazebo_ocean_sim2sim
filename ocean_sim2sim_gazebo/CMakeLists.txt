@@ -16,6 +16,7 @@ install(DIRECTORY
 
 install(PROGRAMS
   scripts/build_iris_drone.py
+  scripts/check_drone_models.py
   DESTINATION lib/${PROJECT_NAME})
 
 ament_package()

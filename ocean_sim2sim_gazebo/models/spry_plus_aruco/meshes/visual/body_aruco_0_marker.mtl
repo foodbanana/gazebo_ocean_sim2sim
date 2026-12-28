@@ -1,0 +1,7 @@
+newmtl marker
+Ka 1 1 1
+Kd 1 1 1
+Ks 0 0 0
+Ns 1
+illum 1
+map_Kd dict_4x4_50_00.png

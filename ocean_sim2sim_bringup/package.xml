@@ -30,6 +30,7 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>python3-scipy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>  <!-- wamv_arm.launch.py: drone flight file -->
 
   <export>
     <build_type>ament_cmake</build_type>
