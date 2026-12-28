@@ -62,16 +62,17 @@ ocean_sim2sim_interface:
                     rh_p12_rn_l1, rh_p12_rn_l2, rh_p12_rn_r1, rh_p12_rn_r2]
       contact_max_age: 0.05            # [s sim] warn when a joint state comes with no contact message this recent
 
-# Episode scene (scene_node): the drone to grasp. RB10: same drone region as the UR5 (drone_targets_base, the grasp
-# region of drone_grasp_rl: x 0.45 - 0.65, z 0.70 - 0.80 from the arm base); drone_pos_base = its centre, 0.15 m above
-# the TCP of the start pose below. Provisional (2026-12-23): the start pose of an RB10 task is not decided yet.
+# Episode scene (scene_node): the drone to grasp. RB10 + SPRY+ (docs/drone_positions.md): drone positions = the drone
+# grasp point (launch drone preset grasp_offset) in the level arm base frame link0, as drone_grasp_rl v2. Resets draw
+# from the groups of drone_positions_file (A = the v2 training box GRASP_REGION, B / C / D outside it).
 ocean_sim2sim_scene:
   ros__parameters:
     use_sim_time: true
     boat_model: wamv
     boat_link: wamv/base_link
     robot_base_link: link0             # RB10 arm root link (base mount face, x forward); drone positions in its level frame
-    drone_pos_base: [0.55, 0.0, 0.75]  # [m] robot base frame (x forward, y left, z up), level (RB10)
+    drone_pos_base: [0.55, 0.0, 0.75]  # [m] grasp point, level robot base frame: the first spawn and use_drone_targets
+                                       #   false (follow_eval --pos-base); centre of the training box
     spawn_delay: 3.0                   # [s sim] wait for the boat to settle after start
     base_average: 5.0                  # [s sim] average the robot base pose over this (about one wave period, 5 s)
                                        #   before placing the drone: the drone is world-fixed, the boat moves
@@ -91,36 +92,12 @@ ocean_sim2sim_scene:
     gripper_joint: rh_r1_joint
     gripper_open: 0.001                # [rad] reset opens to here (exactly 0 = on the limit: stuck in DART)
     reset_arm_time: 2.0                # [s sim] arm to init_pose, gripper open (smooth: no joint teleport from ROS)
-    seed: -1                           # -1 = start time (different every session). Same seed = same drone sequence
-    drone_offset: 0.03                 # [m] uniform +- per axis around the chosen point (Isaac Sim reset.drone_offset)
-    use_drone_targets: true            # true: points below, shuffled, one round at a time (Isaac Sim --drone-targets)
-                                       # false: drone_pos_base
-    # Isaac Sim drone_targets_base (robot base frame [m]): name = base cm, e.g. x45_y-20_z70 = (0.45, -0.20, 0.70)
-    drone_target_names: [x45_y-20_z70, x45_y-10_z70, x45_y+00_z70, x45_y+10_z70, x45_y+20_z70, x55_y-20_z70, x55_y-10_z70, x55_y+00_z70, x55_y+10_z70, x55_y+20_z70, x65_y-20_z70, x65_y-10_z70, x65_y+00_z70, x65_y+10_z70, x65_y+20_z70, x45_y-20_z80, x45_y-10_z80, x45_y+00_z80, x45_y+10_z80, x45_y+20_z80, x55_y-20_z80, x55_y-10_z80, x55_y+00_z80, x55_y+10_z80, x55_y+20_z80]
-    drone_targets_base: [
-      0.45, -0.20, 0.70,   # x45_y-20_z70
-      0.45, -0.10, 0.70,   # x45_y-10_z70
-      0.45, 0.00, 0.70,   # x45_y+00_z70
-      0.45, 0.10, 0.70,   # x45_y+10_z70
-      0.45, 0.20, 0.70,   # x45_y+20_z70
-      0.55, -0.20, 0.70,   # x55_y-20_z70
-      0.55, -0.10, 0.70,   # x55_y-10_z70
-      0.55, 0.00, 0.70,   # x55_y+00_z70
-      0.55, 0.10, 0.70,   # x55_y+10_z70
-      0.55, 0.20, 0.70,   # x55_y+20_z70
-      0.65, -0.20, 0.70,   # x65_y-20_z70
-      0.65, -0.10, 0.70,   # x65_y-10_z70
-      0.65, 0.00, 0.70,   # x65_y+00_z70
-      0.65, 0.10, 0.70,   # x65_y+10_z70
-      0.65, 0.20, 0.70,   # x65_y+20_z70
-      0.45, -0.20, 0.80,   # x45_y-20_z80
-      0.45, -0.10, 0.80,   # x45_y-10_z80
-      0.45, 0.00, 0.80,   # x45_y+00_z80
-      0.45, 0.10, 0.80,   # x45_y+10_z80
-      0.45, 0.20, 0.80,   # x45_y+20_z80
-      0.55, -0.20, 0.80,   # x55_y-20_z80
-      0.55, -0.10, 0.80,   # x55_y-10_z80
-      0.55, 0.00, 0.80,   # x55_y+00_z80
-      0.55, 0.10, 0.80,   # x55_y+10_z80
-      0.55, 0.20, 0.80,   # x55_y+20_z80
-    ]
+    seed: -1                           # -1 = start time (different every session). Same seed = same draws
+    drone_offset: 0.0                  # [m] uniform +- per axis around drone_pos_base (use_drone_targets false)
+    use_drone_targets: true            # true: draw from drone_positions_file; false: drone_pos_base (+ drone_offset)
+    drone_positions_file: rb10_drone_positions.yaml   # this package's config folder (or an absolute path)
+    drone_groups: [A]                  # groups to take turns over (only those allowing the drone motion), e.g. [A, B, C, D]
+    drone_point: ''                    # a point name of the file: every reset there ('' = draw from drone_groups)
+    drone_yaw_deg: [-90.0, 90.0]       # [deg] drone yaw from the base heading: [v] fixed, [low, high] uniform per reset
+                                       #   (drone_grasp_rl -Yaw tasks: +-90, the waist grip is 180 deg symmetric)
+    drone_yaw_deg_follow: [0.0]        # [deg] the same for drone_motion follow: the drone camera looks forwards at the tag

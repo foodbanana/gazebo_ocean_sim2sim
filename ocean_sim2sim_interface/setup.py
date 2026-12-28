@@ -23,6 +23,7 @@ setup(
         'console_scripts': [
             'interface_node = ocean_sim2sim_interface.interface_node:main',
             'scene_node = ocean_sim2sim_interface.scene_node:main',
+            'check_drone_positions = ocean_sim2sim_interface.check_drone_positions:main',
         ],
     },
 )

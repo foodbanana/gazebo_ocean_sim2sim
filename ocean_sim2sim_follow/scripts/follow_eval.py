@@ -8,8 +8,8 @@
   follow_eval.py table DIR [DIR ...]     summary table of finished runs
 
 run: starts the bringup headless (props still, no aux views) with the condition, waits for the scene, sets the drone
-  hover point (scene use_drone_targets false, drone_offset 0, drone_pos_base = --pos-base, default the centre of the
-  Isaac Sim drone_targets_base region (0.55, 0, 0.75)), then per episode: /sim/reset (the scene flies the drone to the
+  hover point (scene use_drone_targets false, drone_offset 0, drone_yaw_deg 0, drone_pos_base = --pos-base = the drone
+  grasp point (docs/drone_positions.md), default the centre of the training box (0.55, 0, 0.75)), then per episode: /sim/reset (the scene flies the drone to the
   point, approach included) -> record --duration s sim -> metrics. Stops the bringup.
   --retry (static drone only): when the drone leaves the reach box (xy, robot base frame) the hover point is moved back
   to the box point of the boat now (/drone/px4/target), as an operator would re-place the drone; counted as a retry.
@@ -154,7 +154,10 @@ class Recorder(Node):
             ParamMsg(name='use_drone_targets', value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=False)),
             ParamMsg(name='drone_offset', value=ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=0.0)),
             ParamMsg(name='drone_pos_base', value=ParameterValue(type=ParameterType.PARAMETER_DOUBLE_ARRAY,
-                                                                 double_array_value=[float(v) for v in pos_base]))]
+                                                                 double_array_value=[float(v) for v in pos_base])),
+            # drone heading = the base heading (RB10 default: random +-90 deg for static / hover)
+            ParamMsg(name='drone_yaw_deg', value=ParameterValue(type=ParameterType.PARAMETER_DOUBLE_ARRAY,
+                                                                double_array_value=[0.0]))]
         res = self.call(self.param_cli, req, 10.0)
         if not all(r.successful for r in res.results):
             raise RuntimeError(f'scene parameters not set: {res.results}')

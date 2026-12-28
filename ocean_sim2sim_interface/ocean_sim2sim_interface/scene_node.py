@@ -15,9 +15,18 @@
       1. interface hold on (commands are checked but ignored)
       2. remove the drone and its anchor (also a drone held in the gripper)
       3. arm to init_pose and gripper open, smoothly in reset_arm_time (Gazebo has no joint teleport from ROS)
-      4. new hover position: next point of drone_targets_base (shuffled, one full round at a time)
-         + uniform +-drone_offset per axis, from seed + reset count (same seed = same sequence);
-         use_drone_targets false -> drone_pos_base + offset
+      4. new drone position (docs/drone_positions.md): the drone GRASP POINT in the level robot base frame (body
+         origin = grasp point - Rz(yaw) drone_grasp_offset; offset 0 = the body origin, the UR5 / Iris setup)
+         - use_drone_targets false: drone_pos_base + uniform +-drone_offset per axis
+         - else with drone_positions_file (RB10): drone_point (a point name) or a draw from drone_groups (taking
+           turns; box group: uniform in the box; named points: shuffled, one round at a time), only groups whose
+           motions allow the scene's drone motion
+         - else: next point of drone_targets_base (shuffled, one round at a time) + uniform +-drone_offset
+         drone yaw relative to the base heading: drone_yaw_deg ([v] or [low, high] uniform; follow motions:
+         drone_yaw_deg_follow, the drone camera has to see the tag). All draws from seed + reset count
+         (same seed = same sequence). Labels in the response: distance from the training box, inside the safety
+         filter box, reach map label, marker in the wrist camera view at the start pose.
+         The draw is made before step 1: a bad drone_point / drone_groups refuses the reset with nothing changed.
       5. spawn anchor + drone there (mean robot base, as at the start), wait for "attached"
       6. hold off (gripper goal = open)
     Response message = JSON (seed, target, offsets, positions, sim seconds per phase, wall time).
@@ -60,6 +69,9 @@ from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import SetBool, Trigger
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from nav_msgs.msg import Odometry
+
+from ocean_sim2sim_interface.drone_positions import (Positions, body_from_grasp, draw_yaw_deg, marker_from_sdf,
+                                                     marker_view, motion_label, occluder_mask, resolve_positions_file)
 
 # Anchor = a non-static model welded to the world (as VRX's dock "platform"). The DetachableJoint does not
 # attach to a <static> model (tested: the drone was not held).
@@ -166,12 +178,24 @@ class SceneNode(Node):
         # gripper.command_margin)
         self.gripper_open = float(p('gripper_open', 0.001).value)
         self.use_targets = bool(p('use_drone_targets', True).value)
-        flat = [float(v) for v in p('drone_targets_base', rclpy.Parameter.Type.DOUBLE_ARRAY).value]
-        names = list(p('drone_target_names', rclpy.Parameter.Type.STRING_ARRAY).value)
-        if len(flat) != 3 * len(names) or not names:
-            raise RuntimeError(f'drone_targets_base needs 3 values per name: {len(flat)} values, {len(names)} names')
+        # drone positions = the drone grasp point (body frame offset drone_grasp_offset, launch drone preset)
+        self.grasp_offset = [float(v) for v in p('drone_grasp_offset', [0.0, 0.0, 0.0]).value]
+        pos_file = str(p('drone_positions_file', '').value)
+        self.positions = Positions(resolve_positions_file(pos_file)) if pos_file else None
+        p('drone_groups', ['A'])
+        p('drone_point', '')
+        p('drone_yaw_deg', [0.0])
+        p('drone_yaw_deg_follow', [0.0])
+        flat = [float(v) for v in (p('drone_targets_base', rclpy.Parameter.Type.DOUBLE_ARRAY).value or [])]
+        names = list(p('drone_target_names', rclpy.Parameter.Type.STRING_ARRAY).value or [])
+        if len(flat) != 3 * len(names) or (not names and self.positions is None):
+            raise RuntimeError(f'drone_targets_base needs 3 values per name: {len(flat)} values, {len(names)} names '
+                               '(or a drone_positions_file)')
         self.targets = [(n, flat[3 * i:3 * i + 3]) for i, n in enumerate(names)]
         self.drone_offset = float(p('drone_offset', 0.03).value)
+        self.marker = marker_from_sdf(self.drone_sdf)       # None: no marker on this drone (no visibility label)
+        self.T_cam = None                                   # wrist camera at init_pose (robot_description)
+        self.view_mask = None                               # the gripper in the wrist image at init_pose (open)
         # drone: fixed = held on the world anchor (no flight); px4 = PX4 SITL flies it (ocean_sim2sim_drone px4_bridge
         # node). PX4 air start (docs/drone_px4.md): anchored -> PX4 restart (+ EKF wait) -> arm (Offboard) -> target
         # lifted by px4_release_lift -> release the anchor when the rotor thrust reaches px4_release_thrust -> target
@@ -238,8 +262,12 @@ class SceneNode(Node):
             self.pub_follow = self.create_publisher(String, '/drone/follow/cmd', 10)
             self.pub_sp = self.create_publisher(String, '/drone/px4/setpoint', 10)
         self.create_service(Trigger, '/sim/reset', self._on_reset, callback_group=self.cb)
-        self.get_logger().info(f'seed {self.seed}, {len(self.targets)} drone targets'
+        self.get_logger().info(f'seed {self.seed}, '
+                               + (f'drone positions {self.positions.path} (groups {sorted(self.positions.groups)}, '
+                                  f'{len(self.positions.points)} named points)' if self.positions
+                                  else f'{len(self.targets)} drone targets')
                                + ('' if self.use_targets else ' (not used: drone_pos_base)')
+                               + f', grasp offset {self.grasp_offset}'
                                + f', offset +-{self.drone_offset} m, init_pose {self.init_pose}')
         self.timer = self.create_timer(0.5, self._spawn_when_ready, callback_group=self.cb)
         # /base/odom (Isaac Sim ros2_iface.yaml base: odom_topic /base/odom, odom_hz 30, odom_frame_id odom)
@@ -252,6 +280,20 @@ class SceneNode(Node):
     # ---------------------------------------------------------------- inputs
     def _on_description(self, msg):
         self.base_offset = fixed_chain(msg.data, self.boat_link, self.base_link)
+        if self.positions is not None and self.positions.view and self.marker is not None:
+            from ocean_sim2sim_interface.kinematics import Chain
+            try:
+                c = Chain(msg.data, self.base_link, self.positions.view['camera_link'])
+                q = dict(zip(self.arm_joints, self.init_pose))
+                q[self.gripper_joint] = self.gripper_open
+                self.T_cam = c.fk([q.get(j, 0.0) for j in c.joints])
+                self.view_mask, skipped = occluder_mask(msg.data, self.base_link, self.positions.view['camera_link'],
+                                                        q, self.positions.view)
+                self.get_logger().info(f'marker view label: gripper in {self.view_mask.mean() * 100:.1f} % of the '
+                                       f'wrist image at init_pose' + (f' (skipped visuals {skipped})' if skipped else ''))
+            except (ValueError, KeyError, OSError) as e:
+                self.get_logger().warn(f'no marker view label: {e}')
+                self.T_cam = None
         try:
             self.tag_offset = fixed_chain(msg.data, self.boat_link, self.tag_link)
         except RuntimeError:
@@ -356,29 +398,31 @@ class SceneNode(Node):
             self.pub_follow.publish(String(data=json.dumps(cmd)))
         return cmd
 
-    def follow_offset(self, pos_base):
+    def follow_offset(self, pos_base, dyaw=0.0):
         """Hover point pos_base (level robot base frame) in the level tag plate frame: (offset [dx, dy], yaw offset =
-        drone heading - tag heading), from the fixed chains boat -> robot base and boat -> tag."""
+        drone heading - tag heading), from the fixed chains boat -> robot base and boat -> tag. dyaw: drone yaw
+        relative to the base heading."""
         (R_b, t_b), (R_t, t_t) = self.base_offset, self.tag_offset
         psi_b, psi_t = math.atan2(R_b[1][0], R_b[0][0]), math.atan2(R_t[1][0], R_t[0][0])
         cb, sb = math.cos(psi_b), math.sin(psi_b)
         h = [t_b[0] + cb * pos_base[0] - sb * pos_base[1], t_b[1] + sb * pos_base[0] + cb * pos_base[1]]
         d = [h[0] - t_t[0], h[1] - t_t[1]]
         ct, st = math.cos(psi_t), math.sin(psi_t)
-        return [ct * d[0] + st * d[1], -st * d[0] + ct * d[1]], psi_b - psi_t
+        return [ct * d[0] + st * d[1], -st * d[0] + ct * d[1]], psi_b + dyaw - psi_t
 
-    def _hover_point_now(self, pos_base):
-        """Hover point of the boat now (fit_base), its velocity (boat drift + yaw rate) and heading."""
+    def _hover_point_now(self, pos_base, dyaw=0.0):
+        """Hover point of the boat now (fit_base), its velocity (boat drift + yaw rate) and the drone heading (base
+        heading + dyaw)."""
         (base, yaw), (vx, vy, r) = self.fit_base(rates=True)
         c, s = math.cos(yaw), math.sin(yaw)
         ox, oy = c * pos_base[0] - s * pos_base[1], s * pos_base[0] + c * pos_base[1]
-        return [base[0] + ox, base[1] + oy, base[2] + pos_base[2]], [vx - r * oy, vy + r * ox, 0.0], yaw
+        return [base[0] + ox, base[1] + oy, base[2] + pos_base[2]], [vx - r * oy, vy + r * ox, 0.0], _wrap(yaw + dyaw)
 
-    def _approach(self, pos_base, p, yaw):
+    def _approach(self, pos_base, p, yaw, dyaw=0.0):
         """Fly the drone to the hover point of the boat now (scene setpoints with the drift as feedforward) until it
         stays within approach_tol for 0.5 s. Returns (target, yaw, info)."""
         t0 = self.now()
-        q, v, qyaw = self._hover_point_now(pos_base)
+        q, v, qyaw = self._hover_point_now(pos_base, dyaw)
         tp = (self.px4_state or {}).get('true_position')
         err = None if tp is None else math.dist(tp, q)
         info = {'start_error': None if err is None else round(err, 4), 'drift': [round(a, 4) for a in v[:2]]}
@@ -389,7 +433,7 @@ class SceneNode(Node):
         self._px4_reference('follow', p, ready=False, yaw=yaw)
         t_in = None
         while True:
-            q, v, qyaw = self._hover_point_now(pos_base)
+            q, v, qyaw = self._hover_point_now(pos_base, dyaw)
             q[2] = p[2]
             now = self.now()
             self.pub_sp.publish(String(data=json.dumps({'t': now, 'p': q, 'v': v, 'yaw': qyaw})))
@@ -410,8 +454,9 @@ class SceneNode(Node):
         info.update(needed=True, error=None if err is None else round(err, 4), sim_s=round(self.now() - t0, 2))
         return q, qyaw, info
 
-    def _px4_start(self, pos, motion_seed, phases, pos_base=None, yaw=None):
-        """Air start of the anchored drone at pos (world). Returns info for the response."""
+    def _px4_start(self, pos, motion_seed, phases, pos_base=None, yaw=None, dyaw=0.0):
+        """Air start of the anchored drone at pos (world; pos_base: its body origin in the level base frame, yaw: its
+        heading, dyaw: relative to the base heading). Returns info for the response."""
         t = self.now()
         r = self._px4_call('restart')
         phases['px4_restart'], t = self.now() - t, self.now()
@@ -435,14 +480,14 @@ class SceneNode(Node):
         err = [round(a - b, 4) for a, b in zip(st.get('true_position', p), p)]
         approach = None
         if pos_base is not None and self.approach_tol > 0:
-            p, yaw, approach = self._approach(pos_base, p, yaw)
+            p, yaw, approach = self._approach(pos_base, p, yaw, dyaw)
             phases['approach'], t = self.now() - t, self.now()
         follow = None
         if self.drone_motion == 'hover':
             ref = self._px4_reference('hover', p, self.hover_preset, motion_seed)
         elif self.drone_motion == 'follow':
             ref = self._px4_reference('follow', p, yaw=yaw)
-            off, yaw_off = self.follow_offset(pos_base)
+            off, yaw_off = self.follow_offset(pos_base, dyaw)
             follow = self._follow_cmd({'mode': self.follow_mode, 'offset_tag': [round(v, 5) for v in off],
                                        'yaw_offset': round(yaw_off, 6), 'z': float(p[2]),
                                        'p_start': [float(v) for v in p], 'yaw_start': float(yaw)})
@@ -533,13 +578,14 @@ class SceneNode(Node):
                                    f'{self.base_average:g} s ({base[0]:.3f}, {base[1]:.3f}, {base[2]:.3f})')
             return
         try:
-            pos, yaw, base = self.drone_world_pose(self.drone_pos_base)
+            body = [float(v) for v in body_from_grasp(self.drone_pos_base, 0.0, self.grasp_offset)]
+            pos, yaw, base = self.drone_world_pose(body)
             self._spawn('drone_anchor', ANCHOR_SDF, pos, yaw)
             self._spawn('drone', self.drone_sdf, pos, yaw)
             self.wait_sim(2.0, until=lambda: self.attached is True)
             if self.drone_mode == 'px4':
                 ph = {}
-                px4 = self._px4_start(pos, self.seed + 1_000_000, ph, self.drone_pos_base, yaw)
+                px4 = self._px4_start(pos, self.seed + 1_000_000, ph, body, yaw)
                 self.get_logger().info(f'PX4 drone flying: {px4}, phases {ph}')
             self._odom_origin()
             self.spawned = True           # only now: /sim/reset and /sim/drone_kill are accepted
@@ -548,7 +594,7 @@ class SceneNode(Node):
         self.get_logger().info(
             f'drone at world ({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f}) yaw {math.degrees(yaw):.1f} deg = '
             f'mean robot base over {self.base_average:g} s ({base[0]:.3f}, {base[1]:.3f}, {base[2]:.3f}) '
-            f'+ {self.drone_pos_base} (base frame, level)')
+            f'+ body {[round(v, 4) for v in body]} (base frame, level; grasp point {self.drone_pos_base})')
 
     # ---------------------------------------------------------------- reset
     def now(self):
@@ -583,23 +629,45 @@ class SceneNode(Node):
                                             time_from_start=Duration(sec=s, nanosec=int((sec - s) * 1e9)))]
         pub.publish(traj)
 
-    def next_target(self, k):
-        """Drone position (base frame) for reset number k: (name, target, offset)."""
-        # read now: the grasp demo switches these at run time (ros2 param set), e.g. targets off + offset 0 = drone_pos_base
-        self.use_targets = bool(self.get_parameter('use_drone_targets').value)
-        self.drone_offset = float(self.get_parameter('drone_offset').value)
-        self.drone_pos_base = [float(v) for v in self.get_parameter('drone_pos_base').value]
-        if self.use_targets:
+    def draw_drone(self, k):
+        """Drone placement for reset number k (module docstring step 4): dict with the grasp point and body origin
+        (level base frame), yaw relative to the base heading [rad], names and labels. Raises ValueError on a bad
+        drone_point / drone_groups (nothing changed yet)."""
+        # read now: tools switch these at run time (ros2 param set), e.g. the grasp demo: targets off + offset 0
+        gp = self.get_parameter
+        self.use_targets = bool(gp('use_drone_targets').value)
+        self.drone_offset = float(gp('drone_offset').value)
+        self.drone_pos_base = [float(v) for v in gp('drone_pos_base').value]
+        motion = motion_label(self.drone_mode, self.drone_motion, self.follow_mode)
+        group = None
+        if not self.use_targets:
+            name, target = 'drone_pos_base', list(self.drone_pos_base)
+            rng = random.Random(self.seed + k)
+            jitter = [rng.uniform(-self.drone_offset, self.drone_offset) for _ in range(3)]
+        elif self.positions is not None:
+            group, name, target, jitter = self.positions.draw(
+                list(gp('drone_groups').value), str(gp('drone_point').value), motion, self.seed, k)
+        else:
             if not self.order:
                 self.order = list(range(len(self.targets)))
                 random.Random(self.seed * 1000 + self.round).shuffle(self.order)
                 self.round += 1
             name, target = self.targets[self.order.pop(0)]
-        else:
-            name, target = 'drone_pos_base', list(self.drone_pos_base)
-        rng = random.Random(self.seed + k)
-        offset = [rng.uniform(-self.drone_offset, self.drone_offset) for _ in range(3)]
-        return name, target, offset
+            rng = random.Random(self.seed + k)
+            jitter = [rng.uniform(-self.drone_offset, self.drone_offset) for _ in range(3)]
+        spec = gp('drone_yaw_deg_follow' if motion.startswith('follow') else 'drone_yaw_deg').value
+        dyaw = math.radians(draw_yaw_deg(spec, self.seed, k))
+        grasp = [a + b for a, b in zip(target, jitter)]
+        body = [float(v) for v in body_from_grasp(grasp, dyaw, self.grasp_offset)]
+        labels = None
+        if self.positions is not None:
+            labels = self.positions.labels(grasp, name if group is not None else None)
+            if self.T_cam is not None:
+                v = marker_view(self.T_cam, body, dyaw, self.marker, self.positions.view, self.view_mask)
+                labels.update(visible=v['visible'], marker_occluded=v['occluded'], marker_px=v['marker_px'],
+                              marker_depth=v['depth'], marker_angle_deg=v['angle_deg'])
+        return {'group': group, 'name': name, 'target': target, 'jitter': jitter, 'grasp': grasp, 'body': body,
+                'dyaw': dyaw, 'motion': motion, 'labels': labels}
 
     def _on_joint_states(self, m):
         self.q_arm.update(zip(m.name, m.position))
@@ -619,6 +687,13 @@ class SceneNode(Node):
     def _on_reset(self, req, res):
         why = ('scene not ready yet (boat settling / drone not spawned)' if not self.spawned else 'reset already running' if self.busy
                else self.arm_not_ready())
+        k = self.reset_count
+        draw = None
+        if not why and self.drone_mode != 'none':
+            try:
+                draw = self.draw_drone(k)
+            except ValueError as e:
+                why = str(e)
         if why:
             res.success = False
             res.message = json.dumps({'error': why + ' - nothing changed, try again'})
@@ -627,7 +702,6 @@ class SceneNode(Node):
         self.busy = True
         t0, w0 = self.now(), time.time()
         phases, t = {}, t0
-        k = self.reset_count
         try:
             was_stopped = self.protective_stop     # read before the hold: the hold releases the protective stop
             self._hold(True)
@@ -670,16 +744,16 @@ class SceneNode(Node):
                 name = target = offset = pos_base = pos = yaw = attached = None
                 base, _ = self.mean_base()
             else:
-                name, target, offset = self.next_target(k)
-                pos_base = [a + b for a, b in zip(target, offset)]
+                name, target, offset, pos_base = draw['name'], draw['target'], draw['jitter'], draw['body']
                 pos, yaw, base = self.drone_world_pose(pos_base)
+                yaw = _wrap(yaw + draw['dyaw'])
                 self._spawn('drone_anchor', ANCHOR_SDF, pos, yaw)
                 self._spawn('drone', self.drone_sdf, pos, yaw)
                 attached = self.wait_sim(2.0, until=lambda: self.attached is True)
                 phases['spawn_drone'], t = self.now() - t, self.now()
             if self.drone_mode == 'px4':
                 # hover sine seed: reset seed + 1,000,000 (Isaac Sim sim_reset)
-                px4 = self._px4_start(pos, self.seed + k + 1_000_000, phases, pos_base, yaw)
+                px4 = self._px4_start(pos, self.seed + k + 1_000_000, phases, pos_base, yaw, draw['dyaw'])
                 t = self.now()
             # 6. commands again
             self._hold(False)
@@ -687,8 +761,11 @@ class SceneNode(Node):
             self._odom_origin()           # episode start = odom origin
             r5 = (lambda v: None if v is None else [round(a, 5) for a in v])
             info = {'reset_count': self.reset_count, 'seed': self.seed, 'offset_seed': self.seed + k,
-                    'drone_target': name, 'drone_target_base': target,
-                    'drone_offset': r5(offset), 'drone_pos_base': r5(pos_base),
+                    'drone_group': draw and draw['group'], 'drone_target': name, 'drone_target_base': target,
+                    'drone_offset': r5(offset), 'drone_grasp_base': r5(draw and draw['grasp']),
+                    'drone_pos_base': r5(pos_base),
+                    'drone_yaw_offset_deg': None if draw is None else round(math.degrees(draw['dyaw']), 3),
+                    'drone_labels': draw and draw['labels'], 'drone_motion': draw and draw['motion'],
                     'drone_world': r5(pos), 'drone_yaw': None if yaw is None else round(yaw, 5),
                     'mean_robot_base': [round(v, 5) for v in base],
                     'init_pose': self.init_pose, 'drone_attached': attached,
@@ -699,7 +776,9 @@ class SceneNode(Node):
             res.message = json.dumps(info)
             self.get_logger().info(f'reset {self.reset_count}: '
                                    + ('no drone' if name is None else
-                                      f'drone {name} + {info["drone_offset"]} -> base {info["drone_pos_base"]}')
+                                      f'drone {name}' + (f' (group {draw["group"]})' if draw['group'] else '')
+                                      + f' grasp point {info["drone_grasp_base"]} yaw {info["drone_yaw_offset_deg"]} deg'
+                                      + f' -> body {info["drone_pos_base"]}, labels {info["drone_labels"]}')
                                    + f', {info["sim_s"]} s sim')
         except Exception as e:  # noqa: BLE001  report, keep the hold on (no commands until a reset succeeds)
             res.success = False

@@ -59,11 +59,15 @@ ARMS = {
 # Drone presets (drone:=..., default of the arm preset): model folder in ocean_sim2sim_gazebo/models (same links, plugins
 # and topics for all) and its flight file (mass properties + thrust model + PX4 airframe values, read by the PX4 bridge).
 # iris = Isaac Sim v1 Iris 0.75x; spry_plus / spry_plus_aruco = SwellPro SPRY+ (+ ArUco sticker under the body), copied
-# from drone_grasp_rl by ocean_sim2sim_gazebo/scripts/import_isaac_drones.py (docs/spry_plus.md)
+# from drone_grasp_rl by ocean_sim2sim_gazebo/scripts/import_isaac_drones.py (docs/spry_plus.md).
+# grasp_offset: the drone point the scene's drone positions refer to, in the drone body frame [m] (docs/drone_positions.md).
+# SPRY+ = drone_grasp_rl v2 SPRY_GRASP_OFFSET: under the middle of the straight waist section (x -20..12 mm, z -10..9 mm)
+# by the RH-P12-RN pad height above the TCP at the grip (7.8 mm), so the TCP target puts the pads on the waist middle.
+# Iris: the body origin (v1 places the drone origin).
 DRONES = {
-    'iris': {'model': 'iris_075', 'flight': 'meshes/collision_isaac/isaac_flight.yaml'},
-    'spry_plus': {'model': 'spry_plus', 'flight': 'flight.yaml'},
-    'spry_plus_aruco': {'model': 'spry_plus_aruco', 'flight': 'flight.yaml'},
+    'iris': {'model': 'iris_075', 'flight': 'meshes/collision_isaac/isaac_flight.yaml', 'grasp_offset': [0.0, 0.0, 0.0]},
+    'spry_plus': {'model': 'spry_plus', 'flight': 'flight.yaml', 'grasp_offset': [-0.004, 0.0, -0.0083]},
+    'spry_plus_aruco': {'model': 'spry_plus_aruco', 'flight': 'flight.yaml', 'grasp_offset': [-0.004, 0.0, -0.0083]},
 }
 
 
@@ -132,6 +136,20 @@ def launch(context, *args, **kwargs):
     bridge_config = arg('bridge_config') or bridge_default
     drone_name = arg('drone') or ARMS[arg('arm')]['drone']
     drone_model, drone_flight, drone_mass = drone_preset(drone_name)
+    # drone positions (docs/drone_positions.md): given on the command line win over the interface config
+    scene_pos = {'drone_grasp_offset': [float(v) for v in DRONES[drone_name].get('grasp_offset', [0.0, 0.0, 0.0])]}
+    if arg('drone_groups'):
+        scene_pos['drone_groups'] = [g.strip() for g in arg('drone_groups').split(',') if g.strip()]
+    if arg('drone_point'):
+        scene_pos['drone_point'] = arg('drone_point')
+    if arg('drone_yaw'):
+        try:
+            yaw = [float(v) for v in arg('drone_yaw').split(',')]
+        except ValueError:
+            yaw = []
+        if len(yaw) not in (1, 2) or (len(yaw) == 2 and yaw[0] > yaw[1]):
+            raise RuntimeError(f"drone_yaw must be a value or low,high [deg]: {arg('drone_yaw')}")
+        scene_pos['drone_yaw_deg'] = yaw
 
     # 1. one URDF for everything
     xacro_cmd = (['xacro', arg('xacro_file')] + arm_xargs + shlex.split(arg('xacro_args'))
@@ -251,7 +269,7 @@ def launch(context, *args, **kwargs):
         parameters=[interface_config, {'world': world, 'drone_mode': arg('drone_mode'),
                                               'drone_motion': arg('drone_motion'), 'hover_preset': arg('hover_preset'),
                                               'follow_mode': arg('follow_mode'), 'tag_observe': cam and not follow,
-                                              'drone_sdf': drone_sdf,
+                                              'drone_sdf': drone_sdf, **scene_pos,
                                               # PX4 air start: release the anchor when the rotor thrust holds the weight
                                               'px4_release_thrust': drone_mass * 9.81}])
     nodes = [cleanup, sim, rsp, spawner, interface, stop_on_interface_exit, sensor_bridge, scene_bridge, scene]
@@ -324,6 +342,11 @@ def generate_launch_description():
         ('drone', '', 'drone to grasp: iris (Isaac Sim v1 Iris 0.75x), spry_plus (SwellPro SPRY+) or spry_plus_aruco '
                       '(SPRY+ with an ArUco sticker under the body); empty = of the arm (rb10: spry_plus_aruco, ur5: iris). '
                       'docs/spry_plus.md'),
+        ('drone_groups', '', 'drone position groups the resets take turns over, comma separated (e.g. A,B,C,D); empty = '
+                             'of the interface config (rb10: A = the drone_grasp_rl v2 training box). docs/drone_positions.md'),
+        ('drone_point', '', 'drone position name (e.g. x55_y+00_z105): every reset there; empty = draw from drone_groups'),
+        ('drone_yaw', '', 'drone yaw from the robot base heading [deg]: a value (e.g. 0) or low,high uniform per reset '
+                          '(e.g. -90,90); empty = of the interface config (rb10: -90,90; follow motions: 0)'),
         ('interface_config', '', 'ocean_sim2sim_interface parameters (arm joints, gripper, scene); empty = of the arm'),
         ('bridge_config', '', 'ros_gz_bridge config for the arm sensors; empty = of the arm'),
         ('xacro_file', default_xacro, 'Boat + arm description'),

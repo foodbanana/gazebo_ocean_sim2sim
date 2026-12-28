@@ -127,6 +127,9 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `px4_dir` | `~/PX4-Autopilot` | PX4-Autopilot v1.16.0 directory (built with `make px4_sitl_default none`) |
 | `arm` | `rb10` | arm preset: `rb10` (RB10-1300E + mount v2 + RH-P12-RN + D456, [`docs/rb10.md`](docs/rb10.md)) or `ur5` (UR5 + RH-P12-RN + D435i); sets the arm xacro args, `interface_config`, `bridge_config` and the default `drone` |
 | `drone` | (empty = of the `arm`: `rb10` → `spry_plus_aruco`, `ur5` → `iris`) | drone to grasp: `iris` (Isaac Sim v1 Iris 0.75x), `spry_plus` (SwellPro SPRY+), `spry_plus_aruco` (SPRY+ with an ArUco sticker under the body); sets the model, the PX4 flight file, the drone camera model and the air start release thrust ([`docs/spry_plus.md`](docs/spry_plus.md)) |
+| `drone_groups` | (empty = of the interface config: `rb10` → `A`) | drone start position groups the resets take turns over, comma separated: `A` training box (drone_grasp_rl v2), `B` outside it but reachable and in view, `C` in view but outside the safety filter box, `D` not in view at the start ([`docs/drone_positions.md`](docs/drone_positions.md)) |
+| `drone_point` | (empty) | one named drone position (e.g. `x55_y+00_z105`) for every reset |
+| `drone_yaw` | (empty = of the interface config: `rb10` → `-90,90`, follow motions `0`) | drone yaw from the robot base heading [deg]: a value or `low,high` (uniform per reset) |
 | `xacro_file` | `ocean_sim2sim_description/urdf/wamv_with_arm.urdf.xacro` | boat + arm description |
 | `xacro_args` | (empty) | extra xacro args (table below), e.g. `xacro_args:="collision_meshes:=convex"` |
 | `interface_config` | (empty = of the `arm`: `ocean_sim2sim_interface/config/ur5_rh_p12_interface.yaml`, `rb10_1300e_rh_p12_interface.yaml`) | interface / scene node parameters (joints, gripper, protective stop, drone targets, reset) |
@@ -249,6 +252,7 @@ their own sim with `arm:=ur5` (their expected values are for the UR5).
 | `ros2 run ocean_sim2sim_policy policy_client_node.py --reset --episodes 5 --duration 30` | policy client only (same CLI as the Isaac Sim client, no judge) | [`docs/policy.md`](docs/policy.md) |
 | `ros2 run ocean_sim2sim_policy fake_policy_server.py [--delay 0.18]` | fake openpi server (constant action chunks) to test the plumbing without a model | [`docs/policy.md`](docs/policy.md) |
 | `ros2 run ocean_sim2sim_gazebo check_drone_models.py` | SPRY+ models: `gz sdf`, resting pose vs Isaac Lab, ArUco render + OpenCV detection vs the model frame (own gz-sim, no ROS) | [`docs/spry_plus.md`](docs/spry_plus.md) 3 |
+| `ros2 run ocean_sim2sim_interface check_drone_positions [--reach-map maps.npz]` | drone start positions of an arm preset: training box distance, safety filter box, reach map label, marker in the wrist view at the start pose, drone-robot clearance, group rules (offline, 7 s) | [`docs/drone_positions.md`](docs/drone_positions.md) 5 |
 | `python3 ocean_sim2sim_gazebo/scripts/import_isaac_drones.py --source <drone_grasp_rl> [--check]` | copy (or compare) the SPRY+ Gazebo models from drone_grasp_rl | [`docs/spry_plus.md`](docs/spry_plus.md) 2 |
 | `ros2 run ocean_sim2sim_drone check_px4.py [--arm rb10\|ur5] [--drone D]` | PX4 drone check (Gazebo version of the Isaac `check_px4.py`): air start, static hover RMS / tilt, presets, CLI goto, reset, motor stop (own headless sim) | [`docs/spry_plus.md`](docs/spry_plus.md) 4 |
 | `ros2 run ocean_sim2sim_drone drone_link_test.py --test hover` | drone plugin check without PX4 (`drone_mode:=fixed`) | [`docs/drone_px4.md`](docs/drone_px4.md) |
@@ -308,7 +312,7 @@ Without the devices: `ros2 run ocean_sim2sim_teleop check_xr_teleop.py` (scripte
 | `ocean_sim2sim_description` | WAM-V (VRX hull, hydrodynamics, 2 aft thrusters, IMU) with a pluggable robot arm on the deck |
 | `ur5_rh_p12_description` | UR5 (CB3) + ROBOTIS RH-P12-RN(A) gripper + RealSense D435i wrist camera as one URDF, its `ros2_control` / Gazebo xacros, controller and bridge configs, Isaac Sim convex collision hulls |
 | `rb10_1300e_rh_p12_description` | RB10-1300E + wrist mount v2 + RH-P12-RN(A) + RealSense D456 (`arm:=rb10`), generated from the drone_grasp_rl asset by `scripts/import_assembly.py`, its `ros2_control` / Gazebo xacros, controller and bridge configs ([`docs/rb10.md`](docs/rb10.md)) |
-| `ocean_sim2sim_interface` | `interface_node`: real-robot / Isaac Sim topics on top of ros2_control (`/joint_command`, `/gripper/*`, `/joint_states`, `/protective_stop`); `scene_node`: the drone episode (`/sim/reset`, `/sim/drone_kill`, `/base/odom`); grasp judge, kinematics, observation helpers |
+| `ocean_sim2sim_interface` | `interface_node`: real-robot / Isaac Sim topics on top of ros2_control (`/joint_command`, `/gripper/*`, `/joint_states`, `/protective_stop`); `scene_node`: the drone episode (`/sim/reset`, `/sim/drone_kill`, `/base/odom`, drone start positions `config/rb10_drone_positions.yaml`); `check_drone_positions`; grasp judge, kinematics, observation helpers |
 | `ocean_sim2sim_drone` | PX4 SITL drone: `DroneLockstep` Gazebo system (C++), `px4_bridge_node.py` (MAVLink HIL lockstep, virtual sensors, thrust model, Offboard commander, ported from the Isaac Sim / Pegasus code), `drone_cmd.py` CLI |
 | `ocean_sim2sim_gz_plugins` | Gazebo systems `ContactMonitor` (per-link contact forces of the arm for the protective stop, [`docs/interface.md`](docs/interface.md) 8) and `GroundTruthPublisher` (pose and body-frame velocity of one link every physics step) |
 | `ocean_sim2sim_policy` | openpi policy client (port of the Isaac Sim client: observation pairing, action chunks at 60 Hz, safety limits), fake server, offline test |
@@ -341,6 +345,7 @@ Arm control: `gz_ros2_control` with `joint_trajectory_controller` (position) for
 | [`docs/gain_tuning.md`](docs/gain_tuning.md) | position gain choice and overshoot (study notes, `drive_test.py`) |
 | [`docs/rb10.md`](docs/rb10.md) | RB10-1300E arm: import from drone_grasp_rl, start pose, `check_arm.py` results vs Isaac Sim |
 | [`docs/spry_plus.md`](docs/spry_plus.md) | SwellPro SPRY+ drone (plain / ArUco): import from drone_grasp_rl, `drone:=`, model checks, PX4 flight vs Isaac (`check_px4.py`), tag follow results |
+| [`docs/drone_positions.md`](docs/drone_positions.md) | drone start positions for the policy evaluation (RB10): grasp point in the arm base frame, groups A-D (training box / reachable / outside the filter / not in view), yaw, labels, checks |
 | [`docs/wrist_camera.md`](docs/wrist_camera.md) | D435i wrist camera: topics, intrinsics, frame timing |
 | [`docs/grasp.md`](docs/grasp.md) | gripper force / friction / collision shapes vs Isaac Sim (`grasp_test.py`) |
 | [`docs/scene.md`](docs/scene.md) | episode scene: drone model, drone positions, `/sim/reset`, `/sim/drone_kill` |

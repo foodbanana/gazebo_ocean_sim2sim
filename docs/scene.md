@@ -59,6 +59,8 @@ Isaac Sim 이 실제로 쓰는 드론 (`drone_iris.yaml`) 과 같게: **3DR Iris
 
 ## 4. 드론 위치
 
+RB10 은 위치 묶음 파일로 뽑는다 (잡는 점 기준, yaw, 묶음 A–D): [`drone_positions.md`](drone_positions.md). 아래는 UR5.
+
 `ur5_rh_p12_interface.yaml` 의 `ocean_sim2sim_scene`:
 
 | 파라미터 | 값 | 의미 |

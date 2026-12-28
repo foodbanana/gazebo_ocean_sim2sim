@@ -73,8 +73,8 @@ solvePnP 에는 이 꼭짓점을 준다 (`SOLVEPNP_IPPE`). 30 mm 정사각형으
 ### 전체 장면 (RB10 + `spry_plus_aruco`, `drone_mode:=fixed`, `empty_ocean_calm`)
 
 - 기본 launch (인자 없이 arm rb10) 에서 `spry_plus_aruco` 가 뜸. `/sim/reset` 4/4 성공, protective stop 없음
-- 손목 영상에 SPRY+ 가 보임. 지금 드론 목표 위치 (`drone_pos_base` 격자, UR5 / Iris 때 값) 에서는 드론이 영상 가장자리라
-  마커가 잘리거나 영상 밖이다 (5 장)
+- 손목 영상에 SPRY+ 가 보임. 이때 드론 목표 위치 (`drone_pos_base` 격자, UR5 / Iris 때 값) 에서는 드론이 영상 가장자리라
+  마커가 잘리거나 영상 밖이었다 → 드론 위치를 v2 기준으로 바꿈 ([`drone_positions.md`](drone_positions.md))
 
 ### 태그 추종 카메라 (`tag_follow.yaml` `camera`)
 
@@ -143,8 +143,8 @@ ros2 run ocean_sim2sim_drone check_px4.py --arm ur5            # iris
 
 ## 5. 아직 안 한 것
 
+(드론 시작 위치는 Isaac v2 와 같게 했다: [`drone_positions.md`](drone_positions.md))
+
 - 실측 비행값: 무게·무게중심·추력 계수가 측정되면 drone_grasp_rl `DRONE_FLIGHT` → `build_drone_sdf.py` → `import_isaac_drones.py` → `check_px4.py`
-- RB10 + SPRY+ 의 드론 위치: Isaac v2 는 잡는 점 (`SPRY_GRASP_OFFSET`, 허리 아래) 을 `link0` 기준 x 0.45–0.65, z 0.70–0.80 상자에 둔다.
-  지금 `rb10_1300e_rh_p12_interface.yaml` 의 `drone_pos_base` / 목표 격자는 임시값 (드론 원점 기준)
 - v2 정책 노드 (손목 영상 → 마커 검출 → 드론 추정)
 - hover 프리셋 값은 Isaac v2 커리큘럼 (C0 static, C1 small, C2 mid, C3–C4 big; `drone_control.HOVER_PRESETS`) 과 같다. C4 의 돌발 외란 (gust 사건) 은 없음

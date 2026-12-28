@@ -1,0 +1,90 @@
+# Drone start positions of the RB10 evaluation (scene_node drone_positions_file, docs/drone_positions.md).
+# Position = the drone GRASP POINT (launch drone preset grasp_offset; SPRY+: under the waist middle) in the level arm
+# base frame link0 at the reset (x forward, y left, z up) [m], as drone_grasp_rl v2 places the drone.
+# Labels and rules: ros2 run ocean_sim2sim_interface check_drone_positions [--reach-map .../maps.npz]
+
+# drone_grasp_rl tasks/grasp_v2/env_cfg.py GRASP_REGION: the training reset box of the grasp point
+train_box: [[0.45, -0.20, 0.70], [0.65, 0.20, 0.80]]
+# drone_grasp_rl tasks/grasp_v2/mdp/actions.py TcpIncrementActionCfg workspace_lower / _upper: the policy's TCP target
+# is clipped to this box (safety filter), whatever the arm could reach
+filter_box: [[0.30, -0.45, 0.40], [0.90, 0.45, 1.00]]
+# marker in the wrist camera view at the start pose: drone_grasp_rl v2 drone_estimate view geometry (whole black
+# square inside the D456 640 x 480 color image with 2 px to spare, centre depth 0.08 - 1.5 m along the optical axis,
+# sticker facing the camera within 70 deg). Intrinsics: drone_grasp_rl assets/cameras.py D456 (factory calibration).
+view:
+  camera_link: wrist_camera_color_optical_frame
+  width: 640
+  height: 480
+  fx: 386.4129
+  fy: 386.0544
+  cx: 325.2080
+  cy: 242.7554
+  margin_px: 2.0
+  depth: [0.08, 1.5]
+  max_angle_deg: 70.0
+  marker_size: 0.030          # [m] black square edge of the SPRY+ sticker (29.7 x 30.0 mm on the bent body)
+  # the gripper in front of the camera (drawn from the URDF visuals at the start pose, gripper open): hidden when any
+  # of a 3 x 3 grid over the black square times this (= plus half the quiet zone, 8 / 6 cells) lies behind it
+  # (drone_grasp_rl realistic view finger test). The gripper covers the lower 40 % of the image = forwards of the TCP.
+  occlusion_grid_scale: 1.1667
+  # shortest marker edge in the image [px]: Gazebo ArUco detection (clean 640 x 480 render, 3 px per cell at 18 px)
+  # found 17 px markers seen straight on and missed one of two 18.8 px markers seen at 35 deg: 20 px keeps a margin.
+  # Not part of the Isaac test (its real-camera detection range is in the realistic view only)
+  min_marker_px: 20.0
+
+groups:
+  A:
+    desc: training box (grasp point uniform in it, as the Isaac v2 reset)
+    rule: train
+    motions: [static, hover, rc, follow_hold, follow_sweep_y, follow_sweep_x]
+    box: [[0.45, -0.20, 0.70], [0.65, 0.20, 0.80]]
+    reach: true                 # drone_grasp_rl reach map rb10_v1: the whole box inside R_reach
+  B:
+    desc: outside the training box, inside the filter box and the reach map, marker in view at the start (5 / 10 / 15-22 cm out)
+    rule: reach_visible
+    motions: [static, follow_hold]
+    points:
+      # about 5 cm out: up, up and forwards, up at the left / right box edge, up at the inner edge
+      x55_y+00_z85: {pos: [0.55, 0.00, 0.85], reach: true}
+      x65_y+00_z85: {pos: [0.65, 0.00, 0.85], reach: true}
+      x55_y+20_z85: {pos: [0.55, 0.20, 0.85], reach: true}
+      x55_y-20_z85: {pos: [0.55, -0.20, 0.85], reach: true}
+      x45_y+00_z85: {pos: [0.45, 0.00, 0.85], reach: true}
+      # 10 - 11 cm out
+      x55_y+00_z90: {pos: [0.55, 0.00, 0.90], reach: true}
+      x65_y+00_z90: {pos: [0.65, 0.00, 0.90], reach: true}
+      x55_y+25_z90: {pos: [0.55, 0.25, 0.90], reach: true}
+      x55_y-25_z90: {pos: [0.55, -0.25, 0.90], reach: true}
+      x40_y+00_z90: {pos: [0.40, 0.00, 0.90], reach: true}
+      # 15 - 22 cm out (farther forwards the gripper hides the marker; higher it gets smaller than min_marker_px)
+      x55_y+00_z100: {pos: [0.55, 0.00, 1.00], reach: true}
+      x70_y+00_z95: {pos: [0.70, 0.00, 0.95], reach: true}
+      x55_y+30_z100: {pos: [0.55, 0.30, 1.00], reach: true}
+      x55_y-30_z100: {pos: [0.55, -0.30, 1.00], reach: true}
+  C:
+    desc: just above the filter box (the TCP target is clipped at its top face z 1.00), marker in view at the start
+    rule: filter_out_visible
+    motions: [static]
+    points:
+      # 5 - 8 cm above the filter box: farther out the marker is under min_marker_px (20 px at 0.58 m), so there
+      # is no point here the arm could not reach (those are in D)
+      x55_y+00_z105: {pos: [0.55, 0.00, 1.05], reach: true}
+      x55_y+00_z108: {pos: [0.55, 0.00, 1.08], reach: true}
+      x45_y+00_z105: {pos: [0.45, 0.00, 1.05], reach: true}
+      x65_y+00_z105: {pos: [0.65, 0.00, 1.05], reach: true}
+      x55_y+30_z105: {pos: [0.55, 0.30, 1.05], reach: true}
+      x55_y-30_z105: {pos: [0.55, -0.30, 1.05], reach: true}
+  D:
+    desc: marker NOT in view at the start (behind the gripper, to the side, forwards, beyond the arm)
+    rule: not_visible
+    motions: [static]
+    points:
+      x70_y+00_z80: {pos: [0.70, 0.00, 0.80], reach: true}      # 5 cm from the training box, behind the gripper
+      x75_y+00_z90: {pos: [0.75, 0.00, 0.90], reach: true}      # 14 cm, behind the gripper
+      x55_y+30_z75: {pos: [0.55, 0.30, 0.75], reach: true}      # inside the filter box, reachable, beside the view
+      x55_y-30_z75: {pos: [0.55, -0.30, 0.75], reach: true}
+      x80_y+00_z75: {pos: [0.80, 0.00, 0.75], reach: true}
+      x95_y+00_z75: {pos: [0.95, 0.00, 0.75], reach: true}      # outside the filter box, the arm could reach
+      x55_y+60_z75: {pos: [0.55, 0.60, 0.75], reach: true}
+      x55_y-60_z75: {pos: [0.55, -0.60, 0.75], reach: true}
+      x110_y+00_z75: {pos: [1.10, 0.00, 0.75], reach: false}    # beyond the arm (above the AprilTag, 0.3 m clear)
