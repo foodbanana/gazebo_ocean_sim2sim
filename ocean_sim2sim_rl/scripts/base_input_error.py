@@ -8,7 +8,7 @@ base input (14 values: gravity in the base frame, yaw from the rest pose, positi
 angular velocity, mode):
 
 - gravity direction error [deg], yaw error [deg]
-- x / y position error [mm] (L1 levels; L2 has heave only)
+- x / y position error [mm] (L1 levels; the L2 levels have heave only)
 - heave error [mm], vertical velocity error [mm/s] (truth: finite difference over the policy step)
 - true heave [mm] (how much the base moved)
 
@@ -68,7 +68,7 @@ def collect(dirs):
                 yaw = math.atan2((Rr.T @ R)[1, 0], (Rr.T @ R)[0, 0])
                 a['g_deg'].append(math.degrees(math.acos(np.clip(np.dot(g, b[0:3]) / np.linalg.norm(b[0:3]), -1, 1))))
                 a['yaw_deg'].append(abs(math.degrees(wrap(b[3] - yaw))))
-                if r['base_level'] != 'L2':
+                if not r['base_level'].startswith('L2'):
                     a['pos_xy_mm'].append(1000 * np.linalg.norm(b[4:6] - p[:2]))
                 a['heave_mm'].append(1000 * abs(b[6] - p[2]))
                 if prev is not None:

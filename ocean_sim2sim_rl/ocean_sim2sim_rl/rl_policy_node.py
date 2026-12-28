@@ -23,7 +23,8 @@ reaches the policy step after it was processed (sim time). With the model source
 
 Topics in:  /robot_description, /joint_state_broadcaster/joint_states, /sim/boat_ground_truth,
             /sim/drone_ground_truth, /sim/robot_contacts (drone contact forces), /protective_stop,
-            /cam/wrist/color/image_raw + camera_info (ArUco)
+            /cam/wrist/color/image_raw + camera_info (ArUco), /base/imu (base levels L2_imu / L2_deploy:
+            ocean_sim2sim_rl.base_imu), /drone/px4/state (hover target for drone_pushed)
 Topics out: /joint_command, /gripper/command, /rl/status (JSON per policy step), /rl/episode (JSON per episode)
 Services:   /rl/start (std_srvs/Trigger): start an episode at the next tick (after /sim/reset of the scene);
             /rl/stop: end it. The drone is switched off by /sim/drone_kill when the judge confirms the grasp.
@@ -50,10 +51,11 @@ from std_srvs.srv import Trigger
 from ament_index_python.packages import get_package_share_directory
 from ocean_sim2sim_interface.drone_positions import marker_from_sdf
 from ocean_sim2sim_interface.kinematics import Chain
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, Image, Imu
 
 from . import measure, rot
 from .aruco import ArucoDrone, corner_rectangle_check
+from .base_imu import ImuBaseEstimator, fixed_transform
 from .agent import BASE_LEVELS, DRONE_SOURCES, Agent
 from .control import kinematics
 from .episode import PHASE_NAMES, RobotBodies, State
@@ -143,6 +145,13 @@ class RlPolicyNode(Node):
         self.image_topic = str(p('image_topic', '/cam/wrist/color/image_raw').value)
         self.camera_info_topic = str(p('camera_info_topic', '/cam/wrist/color/camera_info').value)
         self.drone_model = str(p('drone_model', 'spry_plus_aruco').value)
+        # boat IMU estimate (base levels L2_imu / L2_deploy; runs all the time, logged with every level)
+        self.imu_topic = str(p('imu_topic', '/base/imu').value)
+        self.imu_link = str(p('imu_link', 'wamv/imu_wamv_link').value)
+        self.imu_kp = float(p('imu_kp', 0.5).value)
+        self.imu_ki = float(p('imu_ki', 0.0625).value)
+        self.imu_est = None
+        self.imu_buf = deque(maxlen=2000)
         if self.test_action not in ('', 'zero', 'scripted'):
             raise RuntimeError(f'test_action must be empty, zero or scripted: {self.test_action}')
         if not ck_path:
@@ -188,6 +197,7 @@ class RlPolicyNode(Node):
         self.create_subscription(CameraInfo, self.camera_info_topic, self._on_camera_info, 10)
         self.create_subscription(String, '/drone/px4/state', self._on_px4_state, 10)
         self.create_subscription(Image, self.image_topic, self._on_image, 5)
+        self.create_subscription(Imu, self.imu_topic, self._on_imu, 200)
         self.cmd_pub = self.create_publisher(JointState, '/joint_command', 100)
         self.grip_pub = self.create_publisher(Float64, '/gripper/command', 10)
         self.status_pub = self.create_publisher(String, '/rl/status', 100)
@@ -257,6 +267,33 @@ class RlPolicyNode(Node):
         f = min((now - t0) / (t1 - t0), 1.0 + 0.1 / (t1 - t0)) if t1 > t0 else 1.0
         return t32(x0 + (x1 - x0) * f)
 
+    def _on_imu(self, msg):
+        st = msg.header.stamp
+        a, w = msg.linear_acceleration, msg.angular_velocity
+        self.imu_buf.append((st.sec * NS + st.nanosec, (w.x, w.y, w.z), (a.x, a.y, a.z)))
+
+    def _feed_imu(self, ns):
+        """IMU samples up to the tick into the estimator (it runs all the time, the filters stay settled)."""
+        if self.imu_est is None:
+            return
+        while self.imu_buf and self.imu_buf[0][0] <= ns:
+            t, w, a = self.imu_buf.popleft()
+            self.imu_est.update(t / NS, w, a)
+
+    def _imu_input(self):
+        """IMU estimate for the actor (base levels L2_imu / L2_deploy), else None."""
+        return self.imu_est.output() if self.base_level in measure.BaseMeasurement.IMU_LEVELS else None
+
+    def _control_pose(self, base_in_rest):
+        """Base pose in the rest frame for the stabilization: L2_deploy takes the tilt from the IMU estimate (the L2
+        stabilization uses only roll / pitch of it; heave / yaw come from the base measurement)."""
+        if self.base_level != 'L2_deploy':
+            return base_in_rest
+        o = self.imu_est.output()
+        z = torch.zeros(1)
+        q = rot.quat_from_euler_xyz(z + o['roll'], z + o['pitch'], z)
+        return base_in_rest[0], q.float()
+
     def _joints_at(self, ns):
         for t, q in reversed(self.joint_buf):
             if abs(t - ns) <= self.tick_ns // 4:
@@ -325,6 +362,14 @@ class RlPolicyNode(Node):
         T = Chain(self.urdf, self.boat_link, self.arm_cfg['base_link']).fk([])
         self.T_boat_base = T
         self.lower = self.agent.arm.kin.lower.numpy()
+        try:
+            R_bi, p_bi = fixed_transform(self.urdf, self.arm_cfg['base_link'], self.imu_link)
+            hp = self.agent.base.p['imu_hp_hz']
+            self.imu_est = ImuBaseEstimator(hp_hz=hp, kp=self.imu_kp, ki=self.imu_ki, R_bi=R_bi, r_b=-p_bi)
+            self.get_logger().info(f'IMU {self.imu_link} at {np.round(p_bi, 4).tolist()} in '
+                                   f'{self.arm_cfg["base_link"]}: base estimate from {self.imu_topic}')
+        except (ValueError, KeyError) as e:
+            self.get_logger().warn(f'no IMU base estimate ({self.imu_link}: {e}); L2_imu / L2_deploy unavailable')
         self.upper = self.agent.arm.kin.upper.numpy()
         self.get_logger().info(f'robot description: {self.boat_link} -> {self.arm_cfg["base_link"]} '
                                f'{np.round(T[:3, 3], 4).tolist()}; ready (/rl/start after /sim/reset)')
@@ -427,6 +472,7 @@ class RlPolicyNode(Node):
         base = self._base(boat)
         base_pos, base_quat = base[0], base[1]
         self.base_hist.append((ns, base_pos, base[4]))
+        self._feed_imu(ns)
         if self.start_req and self.episode is None:
             self.start_req = False
             self._begin(ns, js, base, drone)
@@ -443,7 +489,7 @@ class RlPolicyNode(Node):
             self._end(['protective_stop'])
             return
         ag = self.agent
-        base_in_rest = ep['rest'].relative(base_pos, base_quat)
+        base_in_rest = self._control_pose(ep['rest'].relative(base_pos, base_quat))
         k = round((ns - ep['ns0']) / self.tick_ns)
         while ep['k_next'] < k:                      # missed ticks: ramp only
             ag.physics_tick(base_in_rest)
@@ -465,7 +511,7 @@ class RlPolicyNode(Node):
             if done:
                 self._end(reasons)
                 return
-            ag.observe(s, base_in_rest, self._detections(ep, s.time), s.time)
+            ag.observe(s, base_in_rest, self._detections(ep, s.time), s.time, base_imu=self._imu_input())
             self._act(ep, s)
         q_cmd, qd_cmd = ag.physics_tick(base_in_rest)
         self._send(q_cmd, qd_cmd)
@@ -492,7 +538,7 @@ class RlPolicyNode(Node):
         s = self._state(ns, js, base, drone)
         base_pos, base_quat = base[0], base[1]
         rest = RestFrame(self.base_hist, ns, self.rest_average)
-        base_in_rest = rest.relative(base_pos, base_quat)
+        base_in_rest = self._control_pose(rest.relative(base_pos, base_quat))
         past = None
         if ag.base.l2_imu:
             n, stride = ag.base.history_length, self.decimation
@@ -515,7 +561,7 @@ class RlPolicyNode(Node):
             'max_track_err': 0.0, 'min_dist': math.inf, 'wall0': time.time(),
             'images': [], 'det_t': s.time, 'n_dets': 0}
         s.drone_reference = self._drone_reference(ep, s.time)
-        ag.observe(s, base_in_rest)
+        ag.observe(s, base_in_rest, base_imu=self._imu_input())
         self._act(ep, s)
         q_cmd, qd_cmd = ag.physics_tick(base_in_rest)
         self._send(q_cmd, qd_cmd)
@@ -563,7 +609,11 @@ class RlPolicyNode(Node):
                           'base_pos': s.base_pos[0].tolist(), 'base_quat': s.base_quat[0].tolist(),
                           'drone_truth': ag.truth[0, :8].tolist(), 'seen_isaac': ag.marker_visible,
                           'n_dets': ep['n_dets'],
-                          'shadow': None if ag.shadow_out is None else ag.shadow_out[0].tolist()})
+                          'shadow': None if ag.shadow_out is None else ag.shadow_out[0].tolist(),
+                          'imu': None if self.imu_est is None else {k: (float(v) if np.isscalar(v) else
+                                                                        [float(x) for x in v])
+                                                                    for k, v in self.imu_est.output().items()
+                                                                    if k not in ('ready', 't')}})
 
     def _end(self, reasons):
         ep, ag = self.episode, self.agent
@@ -633,6 +683,12 @@ class RlPolicyNode(Node):
         level = str(self.get_parameter('base_level').value)
         source = str(self.get_parameter('drone_source').value)
         why = why or self._check_inputs(level, source)
+        if not why and level in measure.BaseMeasurement.IMU_LEVELS:
+            if self.imu_est is None or self.imu_est.t is None:
+                why = f'base_level {level}: no IMU estimate (no {self.imu_topic} yet, or IMU link {self.imu_link})'
+            elif not self.imu_est.ready:
+                why = (f'base_level {level}: IMU estimate settling ({self.imu_est.t - self.imu_est.t0:.0f} of '
+                       f'{self.imu_est.warmup:.0f} s)')
         if not why and source == 'aruco' and not self.aruco:
             why = f'drone_source aruco: no ArUco detector (no {self.camera_info_topic} yet, or no marker on the drone)'
         if why:

@@ -8,7 +8,8 @@ uncertain base measurement apart from failures of the policy itself.
 Status: offline port + parity check, ROS node and Gazebo wiring, and the ArUco drone input are done. The 3 x 2 matrix
 (base L2 / L1 / L1_truth x drone model / ArUco) is run for group A in calm water and at wave gain 0.3 (sections 7, 8).
 Drone hover sway (Isaac C1-C3 presets, section 9) and the start positions outside the training box (groups B-D,
-section 10) are run too. Next: the L2 input from the Gazebo IMU sensor, the realistic-view checkpoint `v2_rvi_teacher`.
+section 10) are run too, and the L2 base input from the Gazebo IMU sensor (`L2_imu`, `L2_deploy`, section 11). Next:
+the realistic-view checkpoint `v2_rvi_teacher`.
 
 ## 1. What runs where
 
@@ -36,6 +37,8 @@ input.
 | `L2` | AHRS tilt + gyro + IMU high-pass heave / yaw (the deployed sensor set) |
 | `L1` | motion capture model: pose with delay, noise, calibration offset, losses |
 | `L1_truth` | true base pose, velocity and angular velocity, no delay or noise |
+| `L2_imu` | as `L2`, but heave, heave velocity, yaw and angular velocity from the Gazebo IMU sensor `/base/imu` (`base_imu.py`); tilt still the Isaac AHRS model on the true attitude (section 11) |
+| `L2_deploy` | as `L2_imu`, and the tilt (input and stabilization) from the IMU too (complementary filter): no ground truth, the same code can run on the real robot |
 
 | drone input | meaning |
 |---|---|
@@ -145,6 +148,8 @@ Other parameters:
 | `aruco_shadow` | true | with `drone_source:=model`, also run the ArUco estimate and log it (not fed to the actor) |
 | `image_topic`, `camera_info_topic` | `/cam/wrist/color/image_raw`, `.../camera_info` | wrist color image for the ArUco input |
 | `drone_model` | `spry_plus_aruco` | drone model whose SDF gives the marker frame (`aruco_0_frame`) |
+| `imu_topic`, `imu_link` | `/base/imu`, `wamv/imu_wamv_link` | boat IMU for `L2_imu` / `L2_deploy`; the link's pose in the arm base comes from the URDF |
+| `imu_kp`, `imu_ki` | 0.5, 0.0625 | tilt filter gains (accelerometer pull [1/s], gyro bias learning); `/rl/start` waits until the estimate has run 40 s |
 | `log_dir` | '' | `episodes.jsonl` (one result per episode) and `episode_<n>_<base>_<drone>_seed<s>.pt` (per policy step: input, action, joints, commands, phase, distance, poses) |
 
 `/rl/start` is refused when there is no ground truth, the protective stop is on, the base history is shorter than
@@ -364,3 +369,64 @@ ros2 run ocean_sim2sim_rl rl_eval --n 29 --points x55_y+00_z85,...,x110_y+00_z75
 
 A side observation (all groups, also A): after the fingers stop on the drone, during the 1 s confirmation, the policy
 pulls the gripped drone to the filter corner (0.30, +0.45, 1.00), 20-40 cm in about 1 s.
+
+## 11. L2 base input from the Gazebo IMU sensor (`L2_imu`, `L2_deploy`)
+
+`L2` applies the Isaac sensor models to the Gazebo ground truth. The two new levels take the boat IMU instead
+(`/base/imu`: VRX IMU sensor, 100 Hz, Gazebo noise and bias, at (-0.15, 0, 0) from the arm base, same axes), one part
+at a time, so a change in the result points at one part:
+
+| | heave, heave velocity, yaw, angular velocity | tilt (gravity input and the stabilization) |
+|---|---|---|
+| `L2` | true + Isaac filtered noise | true + Isaac AHRS model (0.2 deg bias, 0.2 deg drift, 0.05 deg noise) |
+| `L2_imu` | **IMU** | true + Isaac AHRS model |
+| `L2_deploy` | **IMU** | **IMU** (complementary filter) |
+
+`ocean_sim2sim_rl/base_imu.py` (`ImuBaseEstimator`) computes them from the IMU samples only (numpy, no ROS / Gazebo /
+ground truth), so the real robot can run the same class:
+
+- tilt: complementary filter with gyro bias learning (Mahony; `kp` 0.5 1/s, `ki` 0.0625). Yaw is not referenced (only
+  roll / pitch are used).
+- heave and yaw: the Isaac filter (drone_grasp_rl `base_measurement` `l2_imu`): third-order high-pass at 0.05 Hz of
+  the double-integrated vertical acceleration / the integrated yaw rate, as a ship's motion reference unit computes
+  heave. Here it runs as the exact IIR at the IMU rate. The heave velocity is the difference per policy step, as in
+  Isaac.
+- the arm base's heave, not the IMU's: the tilt moves the base by `(R r)_z` relative to the IMU (same high-pass).
+- the node feeds every sample up to each 120 Hz tick into the estimator. It runs all the time, so the filters are
+  settled before an episode; `/rl/start` waits for 40 s of samples.
+
+`scripts/base_imu_check.py` compares the estimate with the ground truth on a running sim (wave gain 0.3, 180 s after
+60 s of settling, arm moving in episodes meanwhile):
+
+| | true motion (rms) | estimate - true | estimate - ideal filter (perfect IMU) |
+|---|---|---|---|
+| heave | 48.1 mm | 35.1 mm (max 86.6) | 9.4 mm |
+| yaw | 0.04 deg | 0.06 deg | 0.05 deg |
+| tilt (`L2_deploy`) | roll 0.16, pitch 0.47 deg about the mean | roll 0.09, pitch 0.07 deg (gravity direction 0.12, max 0.45) | - |
+
+- The IMU part works: against the ideal filter the heave is 9 mm off, the yaw 0.05 deg. The tilt filter is smaller
+  than the Isaac AHRS model's error (gains chosen on a 300 s record: `kp` 0.1 gave 0.16 / 0.14 deg, 0.5 gave 0.06 deg;
+  0.02 did not settle).
+- **The heave input is 70 % off by design, not by the IMU.** The Gazebo waves at gain 0.3 have a 4.9 s period
+  (spectrum peak 0.20 Hz). At 0.2 Hz the 0.05 Hz third-order high-pass leads by 42 deg (gain 0.91), so even the ideal
+  filter is 33 mm rms off a 48 mm rms heave. Isaac's bench (0.31 of the heave rms at C3) used its training bands
+  0.2-1.5 Hz, mostly faster. A lower cutoff does not help with this IMU: 0.03 Hz gives 24 mm, 0.02 Hz 35 mm (the
+  integrated noise grows), 0.01 Hz drifts by 0.2-1 m. Sea waves of 4-10 s period make it worse.
+
+Results (t9, group A placements 0-9, wave gain 0.3, model drone input, same placements and seeds):
+
+| base input | success | gravity error | yaw error | heave error | heave velocity error |
+|---|---|---|---|---|---|
+| `L2` | 10/10 | 0.41 deg rms | 0.07 deg | 33.6 mm | 39.9 mm/s |
+| `L2_imu` | 10/10 | 0.41 deg | 0.07 deg | 31.8 mm | 43.7 mm/s |
+| `L2_deploy` | 9/10 | **0.19 deg** | 0.05 deg | 32.3 mm | 39.4 mm/s |
+
+(input errors per policy step from `scripts/base_input_error.py`, true heave 45-49 mm rms). The one failure
+(`L2_deploy`, placement 9) closed 5.7 mm from the grasp point. The fingers were already on the drone (angle 0.62 rad, as
+in the two successes) when the arm began the pull of the confirmation (section 10) 0.1 s before the judge counted the
+fingers as stopped. So the drone moved 8 cm while the judge still called it the closing stage. It is the same
+borderline as the one L1 failure at gain 0.3, not a sign of a worse tilt (the tilt input was better than with `L2`).
+
+**Conclusion:** with the Gazebo IMU instead of the Isaac sensor models, t9 grasps as well as before (29/30). The
+deployable input (`L2_deploy`) needs nothing from the ground truth. Its weak part is the heave, about 70 % off on 5 s
+waves; this comes from the L2 filter design (the same in Isaac), and t9 does not seem to need a better heave here.

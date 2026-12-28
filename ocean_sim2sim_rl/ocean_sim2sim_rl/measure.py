@@ -401,15 +401,22 @@ class BaseMeasurement:
     :meth:`reset` (``past``: (2, L) heave [m], yaw [rad] in the rest frame, oldest first, ending at the reset)."""
 
     DIM = 14
+    LEVELS = ('L2', 'L1', 'L1_truth', 'L2_imu', 'L2_deploy')
+    IMU_LEVELS = ('L2_imu', 'L2_deploy')
+    """L2_imu: heave, heave velocity, yaw and angular velocity from the Gazebo IMU sensor (:mod:`.base_imu`), the tilt
+    as L2 (AHRS model on the true attitude). L2_deploy: also the tilt from the IMU (complementary filter): nothing from
+    the ground truth, as on the real robot. Both take :meth:`step`'s ``imu`` (:meth:`.base_imu.ImuBaseEstimator.output`
+    at the step)."""
 
     def __init__(self, params, dt, level, seed=0):
-        if level not in ('L1', 'L1_truth', 'L2'):
-            raise ValueError(f'base level must be L1, L1_truth or L2: {level}')
+        if level not in self.LEVELS:
+            raise ValueError(f'base level must be one of {self.LEVELS}: {level}')
         self.level = level
+        self.imu_level = level in self.IMU_LEVELS
         self.p = merged(BASE_MEASUREMENT_DEFAULTS, params, L1_TRUTH if level == 'L1_truth' else None)
         self.dt = dt
         self.rng = Rng(seed)
-        self.l2 = torch.tensor([level == 'L2'])
+        self.l2 = torch.tensor([level.startswith('L2')])
         self.ahrs = AhrsAttitudeNoise(self.p['ahrs_model'], self.rng)
         self.gyro = GzImuNoise(self.p['imu_model'], self.rng)
         max_delay = max(self.p['mocap_delay'][1], self.p['imu_delay'][1])
@@ -473,8 +480,10 @@ class BaseMeasurement:
     def _gravity(q):
         return rot.quat_apply_inverse(q, torch.tensor([[0.0, 0.0, -1.0]]))
 
-    def step(self, p_rest, q_rest, w_b, first):
+    def step(self, p_rest, q_rest, w_b, first, imu=None):
         p, r, dt = self.p, self.rng, self.dt
+        if self.imu_level and imu is None:
+            raise ValueError(f'base level {self.level} needs the IMU estimate')
         first = torch.tensor([bool(first)])
         self.line.push(torch.cat([p_rest, q_rest, w_b], dim=-1))
         x = self.line.read(self.mocap_delay)
@@ -499,10 +508,19 @@ class BaseMeasurement:
         # rest frame gives the same attitude
         self.q_ahrs = self.ahrs(q_imu, dt)
         gyro = self.gyro(torch.cat([y[:, 7:10], torch.zeros(1, 3)], dim=-1), dt)[:, :3]
+        if self.imu_level:
+            gyro = torch.as_tensor(imu['gyro_b'], dtype=torch.float32).reshape(1, 3)
 
         l2_yaw = torch.zeros(1, 1)
         l2_pos, l2_vel = torch.zeros(1, 3), torch.zeros(1, 3)
-        if self.l2_imu:
+        if self.l2_imu and self.imu_level:
+            est = torch.tensor([[float(imu['heave']), float(imu['yaw'])]])
+            self.l2_vz = torch.where(first, 0.0, (est[:, 0] - self.l2_est[:, 0]) / dt)
+            self.l2_est = est
+            l2_yaw = est[:, 1:2]
+            l2_pos = torch.cat([torch.zeros(1, 2), est[:, :1]], dim=-1)
+            l2_vel = torch.cat([torch.zeros(1, 2), self.l2_vz[:, None]], dim=-1)
+        elif self.l2_imu:
             yaw_now = rot.wrap_to_pi(rot.euler_xyz_from_quat(q_imu)[2])
             x_now = torch.stack([y[:, 2], yaw_now], dim=-1)
             if not bool(first):
@@ -518,6 +536,8 @@ class BaseMeasurement:
 
         l2 = self.l2[:, None]
         grav = torch.where(l2, self._gravity(self.q_ahrs), self._gravity(l1_q))
+        if self.level == 'L2_deploy':
+            grav = torch.as_tensor(imu['gravity_b'], dtype=torch.float32).reshape(1, 3)
         out = torch.cat([grav, torch.where(l2, l2_yaw, l1_yaw[:, None]), torch.where(l2, l2_pos, self.held[:, :3]),
                          torch.where(l2, l2_vel, self.vel), gyro, self.l2.float()[:, None]], dim=-1)
         self.line.count.masked_fill_(first, 0)

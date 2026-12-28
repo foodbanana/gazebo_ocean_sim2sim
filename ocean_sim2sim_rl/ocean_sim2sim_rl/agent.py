@@ -35,7 +35,7 @@ TERM_FUNCS = {
     'phase': 'drone_grasp_rl.tasks.grasp_v2.mdp.observations:judge_phase',
     'gripper_yaw': 'drone_grasp_rl.tasks.grasp_v2.mdp.observations:gripper_yaw_error',
 }
-BASE_LEVELS = ('L2', 'L1', 'L1_truth')
+BASE_LEVELS = measure.BaseMeasurement.LEVELS
 DRONE_SOURCES = ('model', 'aruco')
 
 
@@ -111,9 +111,10 @@ class Agent:
         self.done, self.reasons = False, []
 
     # -- end of a step: actor input --------------------------------------------------------------------------------
-    def observe(self, s: State, base_in_rest, detections=None, now=None):
+    def observe(self, s: State, base_in_rest, detections=None, now=None, base_imu=None):
         """Actor input (1, N) at the end of a step from the true state ``s`` (and the ArUco detections of the step for
-        the "aruco" source). ``base_in_rest``: true base pose in the rest frame ((1, 3), (1, 4))."""
+        the "aruco" source). ``base_in_rest``: true base pose in the rest frame ((1, 3), (1, 4)); ``base_imu``: the IMU
+        estimate for the base levels L2_imu / L2_deploy."""
         first = self.first
         view = measure.marker_view(s.camera_pos, s.camera_quat, s.drone_pos, s.drone_quat)
         seen = bool(measure.marker_seen(view, self.drone.p)[0])
@@ -127,7 +128,7 @@ class Agent:
         else:
             d = self.drone.step(detections or [], now, first)
         w_b = rot.quat_apply_inverse(s.base_quat, s.base_ang_vel)
-        b = self.base.step(base_in_rest[0], base_in_rest[1], w_b, first)
+        b = self.base.step(base_in_rest[0], base_in_rest[1], w_b, first, imu=base_imu)
         tcp_b, _ = self.arm.tcp_pose_b(s.q)
         phase = torch.nn.functional.one_hot(torch.tensor([min(self.judge.phase, 2)]), 3).float()
         yaw_err = self.arm.yaw_error(s.q, d)
