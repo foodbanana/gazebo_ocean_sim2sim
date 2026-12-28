@@ -54,6 +54,7 @@ def _load_mavlink():
         mavutil, M = mu, mu.mavlink
 
 
+SETPOINT_STREAM_US = 20000      # POSITION_TARGET_LOCAL_NED at 50 Hz (PX4 onboard default 10 Hz)
 MAIN_MODE = {1: "MANUAL", 2: "ALTCTL", 3: "POSCTL", 4: "AUTO", 5: "ACRO", 6: "OFFBOARD", 7: "STABILIZED", 8: "RATTITUDE"}
 AUTO_SUB = {1: "READY", 2: "TAKEOFF", 3: "LOITER", 4: "MISSION", 5: "RTL", 6: "LAND", 8: "FOLLOW", 9: "PRECLAND"}
 POS_YAW_MASK = 0b0000_1001_1111_1000     # use position + yaw only (ignore velocity, acceleration, yaw rate)
@@ -115,6 +116,7 @@ class PX4Commander:
             if mid is None:
                 raise ValueError(f"unknown MAVLink message name: {name}")
             self.disable_ids.append(int(mid))
+        self.setpoint_id = int(mav2.MAVLINK_MSG_ID_POSITION_TARGET_LOCAL_NED)
         self._streams_sent = False
         self.conn = mavutil.mavlink_connection(f"udpin:0.0.0.0:{int(port)}")
         self.server = CommandServer(command_port) if command_port is not None else None
@@ -134,6 +136,12 @@ class PX4Commander:
         self.estimate_enu, self.estimate_yaw = None, None
         self.estimate_rp = None     # PX4 roll, pitch [rad] (ATTITUDE, NED / FRD); estimate_R() = body FLU -> world ENU
         self.n_estimate = 0         # count of LOCAL_POSITION_NED + ATTITUDE messages (new estimate -> publish)
+        self.px4_setpoint = None    # PX4's own trajectory setpoint (POSITION_TARGET_LOCAL_NED, 50 Hz): {"t", "position",
+        #                             "velocity", "point"} world ENU; position / velocity: an axis None when PX4 does
+        #                             not use it (Position mode with a stick pushed: velocity only); point = position,
+        #                             else the previous point carried on with the velocity (every message), else the
+        #                             estimate
+        self._sp_boot = None
         self.param_values = {}      # values received as PARAM_VALUE {name: float}
         self.param_wanted = {}      # values requested with set_params (re-sent until confirmed)
         self.messages = []          # (t, severity, text) PX4 STATUSTEXT
@@ -147,6 +155,7 @@ class PX4Commander:
         self.armed, self.mode, self.landed = False, None, None
         self.estimate_enu, self.estimate_yaw = None, None
         self.estimate_rp = None
+        self.px4_setpoint, self._sp_boot = None, None
         self.target, self.want_offboard, self.want_armed = None, False, False
         self.vel = None
         self.want_manual, self.sticks = False, None
@@ -229,6 +238,32 @@ class PX4Commander:
                 self.estimate_yaw = math.pi / 2 - m.yaw
                 self.estimate_rp = (float(m.roll), float(m.pitch))
                 self.n_estimate += 1
+            elif k == "POSITION_TARGET_LOCAL_NED":
+                tm = int(m.type_mask)
+                pn = [m.x if not tm & 1 else math.nan, m.y if not tm & 2 else math.nan, m.z if not tm & 4 else math.nan]
+                vn = [m.vx if not tm & 8 else math.nan, m.vy if not tm & 16 else math.nan,
+                      m.vz if not tm & 32 else math.nan]
+                pe = self.ned_to_enu(pn)        # NaN stays NaN per axis (x <-> y swap, z sign)
+                ve = [vn[1], vn[0], -vn[2]]
+                tb = m.time_boot_ms / 1000.0
+                dt = None if self._sp_boot is None else tb - self._sp_boot
+                self._sp_boot = tb
+                last = (self.px4_setpoint or {}).get("point")
+                est = self.estimate_enu
+                point = []
+                for i in range(3):
+                    if math.isfinite(pe[i]):
+                        point.append(float(pe[i]))
+                    elif math.isfinite(ve[i]) and last is not None and dt is not None and 0.0 < dt < 0.5:
+                        point.append(last[i] + float(ve[i]) * dt)
+                    elif est is not None:
+                        point.append(float(est[i]))
+                    else:
+                        point = None
+                        break
+                none = (lambda v: None if not math.isfinite(v) else float(v))
+                self.px4_setpoint = {"t": self.t, "position": [none(v) for v in pe], "velocity": [none(v) for v in ve],
+                                     "point": point}
             elif k == "EXTENDED_SYS_STATE":
                 self.landed = {0: "undefined", 1: "on_ground", 2: "in_air", 3: "takeoff", 4: "landing"}.get(m.landed_state)
             elif k == "PARAM_VALUE":
@@ -368,6 +403,7 @@ class PX4Commander:
         if self.connected and not self._streams_sent:
             for mid in self.disable_ids:
                 self._command(M.MAV_CMD_SET_MESSAGE_INTERVAL, mid, -1)
+            self._command(M.MAV_CMD_SET_MESSAGE_INTERVAL, self.setpoint_id, SETPOINT_STREAM_US)
             self._streams_sent = True
         if self.server is not None:
             for req, addr in self.server.poll():

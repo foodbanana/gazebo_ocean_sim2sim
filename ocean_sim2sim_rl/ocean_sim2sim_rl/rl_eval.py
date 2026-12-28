@@ -117,6 +117,7 @@ def main(argv=None):
     ap.add_argument('--points', default='', help='named drone points (comma separated), taken in turn')
     ap.add_argument('--scene-seed', type=int, default=0, help='scene seed (placements)')
     ap.add_argument('--hover-preset', default='', help='drone_motion:=hover: small, mid or big (empty: unchanged)')
+    ap.add_argument('--follow-mode', default='', help='drone_motion:=follow: hold, sweep_y or sweep_x (empty: unchanged)')
     ap.add_argument('--seed', type=int, default=0, help='measurement seed of placement i = seed + i')
     ap.add_argument('--settle', type=float, default=1.0, help='sim seconds between /sim/reset and /rl/start')
     ap.add_argument('--timeout', type=float, default=60.0, help='wall seconds per episode')
@@ -141,6 +142,8 @@ def main(argv=None):
                 scene = {'seed': a.scene_seed, 'draw_index': k}
                 if a.hover_preset:
                     scene['hover_preset'] = a.hover_preset
+                if a.follow_mode:
+                    scene['follow_mode'] = a.follow_mode
                 if points:
                     scene['drone_point'] = points[i % len(points)]
                 else:

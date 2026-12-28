@@ -144,5 +144,11 @@ class SceneKeys:
             lines.append(f'  PX4: {p.get("px4")}, mode {p.get("mode")}, armed {p.get("armed")}, landed {p.get("landed")}, '
                          f'position {p.get("true_position")}, target {p.get("target")}, '
                          f'reference {ref.get("mode")} {ref.get("preset") or ""}'.rstrip())
+            rc = p.get('rc')
+            if rc is not None:                           # drone_motion:=rc
+                lines.append('  transmitter: ' + (
+                    f'error {rc["error"]}' if rc.get('error') else
+                    f'flying the drone (PX4 {p.get("mode")}), sticks {rc.get("sticks")}' if rc.get('manual') else
+                    f'not handed over yet ({rc.get("why") or "centre the sticks"})'))
         lines.append('  policy node: ' + ('up' if self.stop_cli.service_is_ready() else 'not running'))
         say('\n'.join(lines))

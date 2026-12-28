@@ -55,12 +55,12 @@ from ocean_sim2sim_interface.keys import KeyReader
 from ocean_sim2sim_interface.kinematics import Chain
 from sensor_msgs.msg import CameraInfo, Image, Imu
 
-from . import measure, rot
+from . import measure, push_reference, rot
 from .aruco import ArucoDrone, corner_rectangle_check
 from .base_imu import ImuBaseEstimator, fixed_transform
 from .agent import BASE_LEVELS, DRONE_SOURCES, Agent, default_joint_pos
 from .control import kinematics
-from .episode import PHASE_NAMES, RobotBodies, State
+from .episode import CLOSING, PHASE_NAMES, RobotBodies, State
 from .offline_scenario import scripted_action
 from .policy import Checkpoint
 
@@ -154,6 +154,12 @@ class RlPolicyNode(Node):
         self.imu_ki = float(p('imu_ki', 0.0625).value)
         self.imu_est = None
         self.imu_buf = deque(maxlen=2000)
+        # drone_pushed reference: 'contact' = PX4 setpoint + the drone's tracking error at the first contact (the push
+        # = displacement while touched; PX4 lags 4-10 cm behind a moving setpoint and sits off it in wind, Isaac's
+        # hover controller stays within 16 mm mean / 42 mm p99), 'target' = the PX4 setpoint itself (Isaac literal)
+        self.push_reference = str(p('push_reference', 'model').value)
+        if self.push_reference not in push_reference.MODES:
+            raise ValueError(f'push_reference must be one of {push_reference.MODES}: {self.push_reference}')
         self.keys = bool(p('keys', True).value)         # keys in this terminal (s start, x stop, b / m inputs, i, h)
         self.start_tol = math.radians(float(p('start_pose_tolerance_deg', 3.0).value))
         self.last_result = None
@@ -178,7 +184,11 @@ class RlPolicyNode(Node):
         self.joint_buf = deque(maxlen=480)        # (ns, q) of every joint state (images are stamped at any step)
         self.dets = deque(maxlen=64)              # ArUco detections: capture t, available t, e_b, e_t, yaw
         self.latest_js_ns = 0
-        self.px4_target = deque(maxlen=8)        # (sim t, PX4 position setpoint in the world) from /drone/px4/state
+        self.px4_target = deque(maxlen=300)      # (sim t, PX4 position setpoint in the world) of this flight
+        self.px4_manual = False                  # the transmitter flies the drone (PX4 Position mode)
+        self.rc_sticks_off = False               # ... with a stick off centre (PX4 has no position setpoint then)
+        tb = [float(v) for v in p('train_box', [0.45, -0.20, 0.70, 0.65, 0.20, 0.80]).value]
+        self.train_box = (np.array(tb[:3]), np.array(tb[3:]))   # grasp point box of the training resets (arm base)
         self.boat_gt = deque(maxlen=480)
         self.drone_gt = deque(maxlen=480)
         self.contacts = deque(maxlen=480)
@@ -255,27 +265,99 @@ class RlPolicyNode(Node):
             d = json.loads(msg.data)
         except ValueError:
             return
-        if d.get('t') is not None and d.get('target') is not None and d.get('armed'):
-            self.px4_target.append((float(d['t']), np.asarray(d['target'], dtype=np.float64)))
+        manual = bool((d.get('rc') or {}).get('manual'))
+        sticks = (d.get('rc') or {}).get('sticks')
+        self.rc_sticks_off = bool(manual and sticks and max(abs(x) for x in sticks) > 0.02)
+        if manual != self.px4_manual:
+            self.px4_target.clear()              # the setpoint source changes (scene target <-> PX4's own)
+        self.px4_manual = manual
+        if d.get('t') is None or not d.get('armed'):
+            return
+        t = float(d['t'])
+        target = self._manual_setpoint(t, d) if manual else d.get('target')
+        if target is None:
+            return
+        if self.px4_target and not 0.0 < t - self.px4_target[-1][0] < 1.0:
+            self.px4_target.clear()              # a new flight (reset) or a sim restart
+        self.px4_target.append((t, np.asarray(target, dtype=np.float64)))
 
-    def _drone_reference(self, ep, now):
-        """Hover target of the drone (world) for drone_pushed (Isaac: the hover controller's reference_pos_w): the PX4
-        position setpoint (10 Hz in /drone/px4/state) interpolated to now (extrapolated by at most 0.1 s, then held);
-        the drone's start position without PX4 (drone_mode fixed)."""
-        pts = [(t, x) for t, x in self.px4_target if t >= ep['t0'] - 1.0]
-        if not pts:
-            ep['ref_source'] = 'start'
+    def _manual_setpoint(self, t, d):
+        """Transmitter flight (PX4 Position mode): PX4's own setpoint (px4_setpoint.point of /drone/px4/state: per axis
+        its position; with the stick of that axis pushed PX4 gives a speed only, carried on from the previous point at
+        every 50 Hz message by the commander)."""
+        return (d.get('px4_setpoint') or {}).get('point')
+
+    def _new_pref(self, t):
+        """drone_pushed reference of an episode from time t (None without PX4 setpoints). Transmitter flight: the
+        'contact' reference on PX4's own setpoint (the response model is the one of an Offboard setpoint)."""
+        if not self.px4_target:
+            return None
+        return push_reference.PushReference('contact' if self.px4_manual else self.push_reference, self._setpoint_at,
+                                            t, t_first=self.px4_target[0][0])
+
+    def _drone_reference(self, ep, s):
+        """Reference of the drone (world) for drone_pushed (Isaac: the hover controller's reference_pos_w): see
+        push_reference.py (push_reference model / contact / target; transmitter flight: contact on PX4's own
+        setpoint); the drone's start position without PX4 (drone_mode fixed). All three go to ep['ref_now'] (log,
+        largest offsets while they count)."""
+        contact = s.drone_contact_N > self.push_threshold
+        if ep['killed'] and ep.get('ref_now'):
+            # motors off: the PX4 state of the flight is over, keep the last reference
+            return ep['ref_now'][ep['pref'].mode] if ep['pref'] is not None else ep['drone_ref']
+        if ep['manual'] != self.px4_manual or (ep['pref'] is None and self.px4_target):
+            ep['manual'] = self.px4_manual       # hand-over / take-back during the episode, or setpoints arrived
+            ep['pref'] = self._new_pref(s.time)
+        if ep['pref'] is None:
+            if self.px4_manual:                  # no PX4 setpoint yet: the drone at its last step without contact
+                ep['ref_source'] = 'transmitter_drone'
+                if not ep['rc_touched'] and not contact:
+                    ep['drone_ref'] = s.drone_pos.clone()
+                ep['rc_touched'] = ep['rc_touched'] or contact
+            else:
+                ep['ref_source'] = 'start'
+            ep['ref_now'] = {k: ep['drone_ref'] for k in push_reference.MODES}
             return ep['drone_ref']
-        ep['ref_source'] = 'px4'
-        if len(pts) == 1:
-            return t32(pts[-1][1])
-        (t0, x0), (t1, x1) = pts[-2], pts[-1]
-        for a, b in zip(pts, pts[1:]):
-            if a[0] <= now <= b[0]:
-                (t0, x0), (t1, x1) = a, b
-                break
-        f = min((now - t0) / (t1 - t0), 1.0 + 0.1 / (t1 - t0)) if t1 > t0 else 1.0
-        return t32(x0 + (x1 - x0) * f)
+        refs = ep['pref'].update(s.time, s.drone_pos[0].double().numpy(), contact)
+        if refs is None:
+            ep['ref_now'] = {k: ep['drone_ref'] for k in push_reference.MODES}
+            return ep['drone_ref']
+        ep['ref_source'] = 'px4_transmitter' if ep['manual'] else 'px4'
+        ep['ref_now'] = {k: t32(v) for k, v in refs.items()}
+        return t32(ep['pref'].ref)
+
+    @property
+    def push_threshold(self):
+        """Contact force [N] of the run's drone_pushed term (0.5 N without the term)."""
+        t = self.agent.term.terms.get('drone_pushed_closing') if self.agent is not None else None
+        return float(t['threshold']) if t else 0.5
+
+    def _push_counts(self, ag, s):
+        """True when this step's drone offset counts for drone_pushed (closing, contact, the term's stage)."""
+        t = ag.term.terms.get('drone_pushed_closing')
+        if t is None or ag.judge.phase != CLOSING or s.drone_contact_N <= t['threshold']:
+            return False
+        return t['stage'] == 'any' or (t['stage'] == 'closing') != bool(ag.judge.gripped)
+
+    def _setpoint_at(self, t, extrapolate):
+        """PX4 position setpoint (world, 10 Hz in /drone/px4/state, this flight only) at sim time t: interpolated,
+        held before the first sample, after the last one extrapolated by at most 0.1 s (extrapolate) or None."""
+        pts = self.px4_target
+        if not pts:
+            return None
+        if t <= pts[0][0]:
+            return pts[0][1]
+        if t > pts[-1][0]:
+            if not extrapolate:
+                return None
+            if len(pts) == 1:
+                return pts[-1][1]
+            (t0, x0), (t1, x1) = pts[-2], pts[-1]
+            return x1 + (x1 - x0) * (min(t - t1, 0.1) / (t1 - t0)) if t1 > t0 else x1
+        for i in range(len(pts) - 1, 0, -1):     # newest first (t is usually recent)
+            (t0, x0), (t1, x1) = pts[i - 1], pts[i]
+            if t0 <= t <= t1:
+                return x0 + (x1 - x0) * ((t - t0) / (t1 - t0)) if t1 > t0 else x1
+        return pts[-1][1]
 
     def _on_imu(self, msg):
         st = msg.header.stamp
@@ -510,8 +592,12 @@ class RlPolicyNode(Node):
         if k // self.decimation > ep['policy_steps']:
             ep['policy_steps'] = k // self.decimation
             s = self._state(ns, js, base, drone)
-            s.drone_reference = self._drone_reference(ep, s.time)
+            s.drone_reference = self._drone_reference(ep, s)
             done, reasons = ag.judge_step(s)
+            if self._push_counts(ag, s):
+                ep['sticks_moved_closing'] = ep['sticks_moved_closing'] or self.rc_sticks_off
+                for k2, r in ep['ref_now'].items():
+                    ep['push'][k2] = max(ep['push'][k2], float((s.drone_pos - r).norm()))
             if ag.kill_drone and self.kill_drone and not ep['killed']:
                 ep['killed'] = True
                 ep['t_kill'] = s.time
@@ -566,11 +652,16 @@ class RlPolicyNode(Node):
             'index': self.episodes_done, 'seed': seed, 't0': s.time, 'ns0': ns, 'k_next': 0, 'policy_steps': 0,
             'missed': 0, 'tick_ms': [], 'ticks': 0, 'rest': rest, 'killed': False,
             't_kill': None, 'drone_ref': s.drone_pos.clone(), 'log': [], 'gripper_cmd': None,
+            'pref': self._new_pref(s.time), 'manual': self.px4_manual, 'rc_touched': False,
+            'sticks_moved_closing': False,
+            'push': {k: 0.0 for k in push_reference.MODES},
             'drone_start_base': [round(float(v), 4) for v in drone_b],
+            'grasp_start_base': [round(float(v), 4) for v in
+                                 rot.quat_apply_inverse(s.base_quat, ag.judge.grasp_point_w(s) - s.base_pos)[0]],
             'history_s': round(len(past[0]) * self.ck.step_dt, 1) if past is not None else None,
             'max_track_err': 0.0, 'min_dist': math.inf, 'wall0': time.time(),
             'images': [], 'det_t': s.time, 'n_dets': 0}
-        s.drone_reference = self._drone_reference(ep, s.time)
+        s.drone_reference = self._drone_reference(ep, s)
         ag.observe(s, base_in_rest, base_imu=self._imu_input())
         self._act(ep, s)
         q_cmd, qd_cmd = ag.physics_tick(base_in_rest)
@@ -579,6 +670,14 @@ class RlPolicyNode(Node):
         self.get_logger().info(
             f'episode {ep["index"]} start (seed {seed}): drone body in base {ep["drone_start_base"]}, rest frame from '
             f'{rest.samples} ticks, L2 history {ep["history_s"]} s')
+        g = np.asarray(ep['grasp_start_base'])
+        lo, hi = self.train_box
+        out = [f'{"xyz"[i]} {g[i]:+.2f} ({lo[i]:+.2f} ~ {hi[i]:+.2f})' for i in range(3) if not lo[i] <= g[i] <= hi[i]]
+        ep['in_train_box'] = not out
+        if self.key_reader is not None and self.key_reader.old is not None:
+            self._say(f'[START] episode {ep["index"]}: grasp point {np.round(g, 3).tolist()} in the arm base, '
+                      + ('inside the training box' if not out else 'OUTSIDE the training box: ' + ', '.join(out))
+                      + (', drone flown by the transmitter' if ep['manual'] else ''))
 
     def _act(self, ep, s):
         action = None
@@ -618,7 +717,8 @@ class RlPolicyNode(Node):
                           'dist': ag.judge.dist, 'drone_pos': s.drone_pos[0].tolist(),
                           'base_pos': s.base_pos[0].tolist(), 'base_quat': s.base_quat[0].tolist(),
                           'drone_truth': ag.truth[0, :8].tolist(), 'seen_isaac': ag.marker_visible,
-                          'n_dets': ep['n_dets'],
+                          'n_dets': ep['n_dets'], 'contact_N': s.drone_contact_N,
+                          'drone_refs': {k: v[0].tolist() for k, v in ep['ref_now'].items()},
                           'shadow': None if ag.shadow_out is None else ag.shadow_out[0].tolist(),
                           'imu': None if self.imu_est is None else {k: (float(v) if np.isscalar(v) else
                                                                         [float(x) for x in v])
@@ -635,20 +735,28 @@ class RlPolicyNode(Node):
                'success': reasons == ['success'], 'steps': ag.step_count,
                'duration_s': round(ag.step_count * self.ck.step_dt, 3), 'judge': ag.judge.summary(),
                'drone_start_base': ep['drone_start_base'], 'min_dist': round(ep['min_dist'], 4),
+               'grasp_start_base': ep['grasp_start_base'], 'in_train_box': ep['in_train_box'],
                'max_track_err_deg': round(math.degrees(ep['max_track_err']), 3), 'killed': ep['killed'],
                'ticks': ep['ticks'], 'missed_ticks': ep['missed'],
                'tick_ms': {'mean': round(float(np.mean(ep['tick_ms'])), 2) if ep['tick_ms'] else None,
                            'p99': round(float(np.percentile(ep['tick_ms'], 99)), 2) if ep['tick_ms'] else None,
                            'max': round(float(np.max(ep['tick_ms'])), 2) if ep['tick_ms'] else None},
                'wall_s': round(time.time() - ep['wall0'], 2), 'stats': dict(self.stats),
-               'aruco': self._aruco_summary(ep['images']), 'drone_reference': ep.get('ref_source')}
+               'aruco': self._aruco_summary(ep['images']), 'drone_reference': ep.get('ref_source'),
+               'push_reference': ep['pref'].mode if ep['pref'] is not None else None,
+               'push_offset_max': {k2: round(v, 4) for k2, v in ep['push'].items()},
+               'touched': bool(ep['pref'] is not None and ep['pref'].touched),
+               'sticks_moved_closing': ep['sticks_moved_closing']}
         self.episode_pub.publish(String(data=json.dumps(res)))
         self.last_result = res
         if self.key_reader is not None and self.key_reader.old is not None:
             j = res['judge']
             self._say(f'===== episode {ep["index"]}: {"SUCCESS" if res["success"] else "FAILED"} {reasons} after '
                       f'{res["duration_s"]} s (base {self.base_level}, drone {self.drone_source}); close '
-                      f'{j.get("dist_close")} m from the grasp point =====  -> scene terminal: r to reset')
+                      f'{j.get("dist_close")} m from the grasp point =====  -> scene terminal: r to reset'
+                      + ('\n  (a stick was off centre while the fingers closed: PX4 had no position setpoint, the '
+                         'drone_pushed reference is rough then; hold the sticks still for the grasp)'
+                         if ep['sticks_moved_closing'] else ''))
         self.get_logger().info(f'episode {ep["index"]} end: {reasons} after {res["duration_s"]} s, judge '
                                f'{res["judge"]["phase"]}, min dist {res["min_dist"]} m, max tracking error '
                                f'{res["max_track_err_deg"]} deg, missed ticks {ep["missed"]}, tick {res["tick_ms"]} ms')
@@ -788,9 +896,12 @@ class RlPolicyNode(Node):
                                        'ready' if self.imu_est.ready else
                                        f'settling ({self.imu_est.t - self.imu_est.t0:.0f} s)'),
                  '  ArUco detector: ' + ('ready' if self.aruco else 'none'),
+                 '  drone: ' + ('flown by the transmitter (PX4 manual)' if self.px4_manual else
+                                'PX4 setpoint (scene motion)' if self.px4_target else 'no PX4 setpoint'),
                  '  last episode: ' + ('none' if r is None else
                                        f'{r["episode"]} {r["reasons"]} after {r["duration_s"]} s (base {r["base_level"]}, '
-                                       f'drone {r["drone_source"]})')]
+                                       f'drone {r["drone_source"]}), grasp point {r["grasp_start_base"]} '
+                                       + ('inside' if r['in_train_box'] else 'OUTSIDE') + ' the training box')]
         self._say('\n'.join(lines))
 
 

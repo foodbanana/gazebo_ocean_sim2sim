@@ -140,6 +140,34 @@ children get no keyboard) with the launch's own ROS node; `keys:=false` turns th
 `-p keys:=false`. Without a keyboard (background runs, `rl_eval`) there are no keys. If a crash leaves a terminal
 without echo, type `stty sane`.
 
+### Flying the drone with the transmitter (`drone_motion:=rc`)
+
+The same two terminals and keys; only the drone is flown by the Radiolink transmitter (receiver -> Pico -> USB, read
+by the scene in terminal 1, `docs/teleop.md`) instead of a scripted motion:
+
+```bash
+# terminal 1 (the Pico is found automatically; rc_port:=/dev/ttyACM0 to give it)
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py ground_truth:=true arm_command:=stream drone_motion:=rc
+# terminal 2: as above
+```
+
+- `r`: the arm goes to the start pose and the drone starts in the air in front of it (a drawn position, as in the
+  other modes). It is handed over to the transmitter once the sticks are centred (PX4 Position mode: a stick = a speed,
+  full stick 0.5 m/s / 60 deg/s; released = PX4 holds the position).
+- Fly the drone where you want it, then `s` in terminal 2. Terminal 2 prints the grasp point in the arm base and
+  whether it is inside the training box (Isaac `GRASP_REGION`, x 0.45-0.65, y -0.20-0.20, z 0.70-0.80 m, node
+  parameter `train_box`); outside it the policy starts anyway, with the warning.
+- `i` in terminal 1 shows the transmitter (flying the drone / not handed over and why, sticks).
+- drone_pushed: PX4's own setpoint (POSITION_TARGET_LOCAL_NED, requested at 50 Hz; `px4_setpoint.point` of
+  `/drone/px4/state`: its position, or while a stick is pushed its speed carried on from the last point) plus the
+  drone's offset from it at its last step without contact (`push_reference` contact; result
+  `drone_reference: px4_transmitter`). Measured with a fake Pico (stick steps 0.3-0.6), error of this reference within
+  1 s after a touch without a push: sticks released 8 mm mean / 15 mm p99; a stick moving 29 / 93 mm. PX4 Position mode
+  drives the drone with an acceleration command, and the speed it reports while a stick is pushed is well below the
+  drone's (0.01-0.05 vs about 0.1 m/s). So hold the sticks still for the grasp; the result says if a stick was off
+  centre while the fingers closed (`sticks_moved_closing`, also printed in terminal 2).
+- Fake Pico runs (calm water, sticks released, `L2_deploy`): 7/7 grasps with the model and ArUco drone inputs.
+
 Without keys (scripts), the same through the services:
 
 ```bash
@@ -182,6 +210,8 @@ Other parameters:
 | `imu_topic`, `imu_link` | `/base/imu`, `wamv/imu_wamv_link` | boat IMU for `L2_imu` / `L2_deploy`; the link's pose in the arm base comes from the URDF |
 | `imu_kp`, `imu_ki` | 0.5, 0.0625 | tilt filter gains (accelerometer pull [1/s], gyro bias learning); `/rl/start` waits until the estimate has run 40 s |
 | `keys` | true | keys in this terminal (above); only with a keyboard |
+| `push_reference` | model | drone_pushed reference: `model` (PX4 response model + offset at the first touch), `contact`, `target` (the PX4 setpoint, Isaac literal); section 12 |
+| `train_box` | [0.45, -0.20, 0.70, 0.65, 0.20, 0.80] | grasp point box of the training resets (arm base, lo xyz + hi xyz); printed at the start |
 | `start_pose_tolerance_deg` | 3 | `/rl/start` (key s) is refused when an arm joint is farther than this from the run's start pose |
 | `log_dir` | '' | `episodes.jsonl` (one result per episode) and `episode_<n>_<base>_<drone>_seed<s>.pt` (per policy step: input, action, joints, commands, phase, distance, poses) |
 
@@ -480,3 +510,84 @@ real robot. Group A placements 0-9, PX4 static hover, same placements and seeds 
 The deployable base input changes nothing for the ArUco input either: 14/20, inside the spread of the other base
 inputs (6-9 of 10). With the model drone input it is 20/20. The ArUco drone input (finger occlusion, early close) stays
 the limit for t9.
+
+## 12. Drone following the boat (`drone_motion:=follow`) and wind
+
+The tag-following drone (`docs/tag_follow.md`): PX4 keeps the hover point relative to the boat's AprilTag, `hold`
+(still) or `sweep_y` / `sweep_x` (back and forth ±15 / ±8 cm at 0.10 m/s). t9, group A placements 0-9 (the follow drone
+keeps the tag's heading: yaw 0), same placements and seeds per condition; `rl_eval --follow-mode` switches the motion at
+the next reset (the scene reads `follow_mode` at every reset).
+
+### The drone_pushed reference (`push_reference`)
+
+The first sweep run ended 30/30 with `drone_pushed_closing`, the model drone input too (closing 7-18 mm from the grasp
+point). Isaac's drone stays within 16 mm (mean) / 42 mm (p99) of its hover reference without contact (docstring of
+`terminations.drone_pushed`), so 8 cm from it with contact means a push. A PX4 drone lags behind a moving setpoint and
+sits off it in wind. Measured without contact (`scripts/px4_track_fit.py record`, 40 s each, drone minus PX4 setpoint):
+
+| motion | mean | p99 | max |
+|---|---|---|---|
+| hold, calm | 18 mm | 33 mm | 34 mm |
+| sweep_y, calm | 62 mm | 105 mm | 108 mm |
+| sweep_x, calm | 48 mm | 80 mm | 85 mm |
+| hold, side wind 5 m/s (K1) | 71 mm | 102 mm | 103 mm |
+| hold, waves 0.3 + tail wind 3 m/s (K2) | 75 mm | 102 mm | 104 mm |
+
+So with the setpoint as the reference any touch counted as a push. `rl_policy_node` now uses where the drone would be
+without the touch (`ocean_sim2sim_rl/push_reference.py`, parameter `push_reference`, default `model`): a linear PX4
+response model per axis (10 Hz, second order, DC gain 1, fitted on the free-flight sweeps) driven by the setpoint, plus
+the drone's offset from it at its last step without contact. Error of the reference within 1 s after a touch without a
+push (second half of each record, the node's view of the setpoints), p99:
+
+| record | `model` | `contact` (setpoint + offset at the touch) | `target` (setpoint, as before) |
+|---|---|---|---|
+| sweep_y | 35 mm | 111 mm | 106 mm |
+| sweep_x | 25 mm | 119 mm | 80 mm |
+| hold, calm | 17 mm | 18 mm | 31 mm |
+| hold, K1 | 17 mm | 20 mm | 94 mm |
+| hold, K2 | 13 mm | 25 mm | 107 mm |
+
+`model` is within Isaac's 42 mm everywhere. Each result keeps the largest offset of all three while the term counts
+(`push_offset_max`), so the old criterion can still be read (`target` > 0.08 m). Sections 7-11 ran with `target`
+(static or hover sine: the PX4 error there is like Isaac's, 18 mm mean).
+
+### Results, calm water
+
+| motion | L1 + model | L1 + ArUco | L2_deploy + ArUco |
+|---|---|---|---|
+| hold | 10/10 | 9/10 (1 slip) | 10/10 |
+| sweep_y, old reference (`target`) | 0/10 | 0/10 | 0/10 |
+| sweep_y, `model` | **8/10** | 3/10 | 6/10 |
+| sweep_x, old reference | 9/10 | 4/10 | 5/10 |
+| sweep_x, `model` | 8/10 | 5/10 | 7/10 |
+
+(hold ran with `target`; there the PX4 error is small.) With `model`, every sweep_y episode would still have failed with
+the old reference (`target` offsets 0.13-0.20 m). The pushes left are real: the drone moves on while the fingers close
+(2 model input failures at 8.2 and 8.9 cm). The sweep starts about when the policy starts, so the drone is accelerating
+from the hover point; at the start the grasp point can already be a few cm outside the training box (y 0.23).
+
+### Results, wind (steady, no gusts; follow hold)
+
+K1 = calm water + side wind 5 m/s (to +y), K2 = waves gain 0.3 + tail wind 3 m/s (to +x), as in `docs/tag_follow.md`.
+
+| condition | L1 + model | L1 + ArUco | L2_deploy + model | L2_deploy + ArUco |
+|---|---|---|---|---|
+| K1 | 1/10 (9 `drone_pushed_closing`) | 0/10 | **10/10** | 6/10 |
+| K2 | 0/3 (3 `drone_collision`) | 0/3 | 8/9 | 9/10 |
+
+**L1 does not work on a drifting boat.** The wind pushes the boat sideways at 0.11 m/s (K1). The L1 base position input
+(rest frame) reaches 0.4-0.5 m by the end of an episode, far outside Isaac's base motion (the Stewart platform moves a
+few cm around a fixed point), and the policy holds the hand in the world while the follow drone moves with the boat: the
+arm pushed the drone sideways by 4-8 cm (relative to the boat) in each L1 failure. The L2 inputs have no horizontal
+position, so the policy works in the boat frame and the follow drone is still in it: `L2_deploy` + model 18/19. With a
+world-fixed drone (static hover) the boat would leave the reach in seconds (`docs/tag_follow.md` 5), so on a drifting
+boat the drone has to follow the boat and the base input has to be L2.
+
+Old reference (`target`) in the same runs: it would have counted a push in 6 of 10 (K2, model) and 8 of 10 (K2, ArUco)
+episodes, 2 of 10 in K1 (model), against 1 / 1 / 0 with `model`.
+
+**Open problem (K2, waves):** twice the drone state broke during a reset (positions of 1e2-1e112 m, NaN) after an
+episode that ended with the arm touching the drone (`drone_collision`, `drone_pushed_closing`); the next reset then hung
+(sim time stopped) or the episode started with NaN. These episodes are left out above (K2 L2_deploy + model: 9 valid).
+Not seen in calm water or with static / hover drones so far. Also in wind the PX4 drone sits 7 cm off its setpoint, so
+the reset's approach check (`approach_tol`) never passes and each reset waits the 30 s `approach_timeout`.

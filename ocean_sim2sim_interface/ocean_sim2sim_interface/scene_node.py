@@ -696,6 +696,11 @@ class SceneNode(Node):
         di = int(self.get_parameter('draw_index').value)
         k = di if di >= 0 else self.reset_count
         self.hover_preset = str(self.get_parameter('hover_preset').value)   # may be set at run time (evaluation)
+        fm = str(self.get_parameter('follow_mode').value)                    # the same
+        if fm in ('hold', 'sweep_y', 'sweep_x', 'sweep'):
+            self.follow_mode = fm
+        elif not why:
+            why = f'follow_mode must be hold, sweep_y (old name sweep) or sweep_x: {fm}'
         draw = None
         if not why and self.drone_mode != 'none':
             try:

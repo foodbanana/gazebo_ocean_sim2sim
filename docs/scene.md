@@ -110,6 +110,7 @@ Isaac Sim `sim_reset.EpisodeReset` 과 같은 순서. 한 번에 sim 약 2.7 s (
 | `seed` | −1 (시작 시각) |
 | `draw_index` | −1 (리셋 번호). 0 이상이면 위치·오프셋·yaw·호버 seed 를 리셋 번호 대신 이 번호로 뽑는다 → 같은 배치를 조건마다 되풀이 (RL 평가, [`rl_policy.md`](rl_policy.md)). `seed` 와 함께 실행 중에 바꿀 수 있고 다음 리셋부터 쓴다 |
 | `hover_preset` | mid (launch `hover_preset`). `drone_motion:=hover` 의 호버 흔들림 small / mid / big. 다음 리셋부터 쓰므로 실행 중에 바꿀 수 있다 |
+| `follow_mode` | hold (launch `follow_mode`). `drone_motion:=follow` 의 hold / sweep_y / sweep_x. 다음 리셋부터 쓰므로 실행 중에 바꿀 수 있다 |
 | `drone_offset` | 0.03 m |
 | `use_drone_targets` | true |
 | `drone_target_names`, `drone_targets_base` | 25 점 (이름 = base cm, 예 `x45_y-20_z70`) |

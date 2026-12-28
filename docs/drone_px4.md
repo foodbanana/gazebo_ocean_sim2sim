@@ -179,6 +179,12 @@ launch 인자 `wind_speed`, `wind_direction`, `wind_gust` ([`waves.md`](waves.md
 bridge 가 VRX 바람 토픽 `/vrx/debug/wind/speed` (돌풍 포함), `/vrx/debug/wind/direction` 을 받아 추력 모델의 공기저항에 넣는다:
 `F = R · (−D · Rᵀ (v − w))`, D = (0.5, 0.3, 0) 몸체 축 (Pegasus 값 그대로). 바람이 없으면 (토픽 값 0) 예전과 같다 (Isaac Sim 에는 바람 없음).
 bridge 파라미터 `wind` (launch `drone_wind`) false = 드론에 바람 끔. 상태 JSON `wind` = 지금 드론이 받는 바람 (world x, y).
+
+상태 JSON `px4_setpoint` = PX4 자신의 궤적 목표 (POSITION_TARGET_LOCAL_NED, commander 가 50 Hz 로 요청, world ENU):
+`position` / `velocity` (PX4 가 안 쓰는 축은 None: Position 모드에서 스틱을 밀면 그 축은 속도만), `point` = 위치,
+없으면 앞 점을 속도로 이어 간 값 (메시지마다), 그것도 없으면 추정 위치. Offboard 에서는 보낸 목표와 같고, 조종기
+(`drone_motion:=rc`) 에서는 스틱을 놓으면 PX4 가 잡은 위치. `rl_policy_node` 가 조종기 비행 때 drone_pushed 기준으로 쓴다
+([`rl_policy.md`](rl_policy.md) 5).
 확인 (2026-12-23, 옆바람 5 m/s, 20 s): `drone_wind:=false` → 보트 떠밀림 10.8 cm/s, 드론 기울기 0.1°, hover 오차 0.02 m.
 기본 (true) → 기울기 10.9°, hover 오차 0.08 m
 

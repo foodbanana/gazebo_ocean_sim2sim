@@ -487,6 +487,7 @@ class PX4BridgeNode(Node):
                     "omega": _r(om, 2), "omega_cmd": _r(self.thrust.omega_cmd, 2), "u": _r(self.bridge.u, 4),
                     "thrust_sum": round(float(self.thrust.k * (om ** 2).sum()), 4),
                     "target": _r(self.cmd.target), "target_yaw_deg": round(math.degrees(self.cmd.yaw), 2),
+                    "px4_setpoint": self.cmd.px4_setpoint,
                     "origin": _r(self.cmd.origin), "external": self.cmd.external, "ready": self.cmd.cli_ready,
                     "reference": {**self.ref.params, "active": self.ref_active,
                                   "t0": round(self.t_ref0, 4) if self.ref_active else None,
