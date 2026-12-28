@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>ocean_sim2sim_rl</name>
+  <version>0.1.0</version>
+  <description>Runs drone_grasp_rl v2 RL grasp policies (Isaac Lab, RSL-RL checkpoints) on the Gazebo ocean scene: the
+    actor input, safety filter, IK, joint ramp, stabilization, grasp judge and terminations of the Isaac task.</description>
+  <maintainer email="taeung1203ai@gmail.com">taeung</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>ros_gz_interfaces</exec_depend>
+  <exec_depend>ocean_sim2sim_interface</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <!-- torch: pip in the workspace venv (README), not a rosdep key -->
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
