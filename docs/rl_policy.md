@@ -5,8 +5,9 @@ checkpoint) on the Gazebo ocean scene: WAM-V + RB10 + RH-P12-RN + wrist D456, SP
 evaluate the Isaac-trained policy under the Gazebo boat, arm and drone, and to tell grasp failures caused by
 uncertain base measurement apart from failures of the policy itself.
 
-Status: step 1 (offline port + parity check) and step 2 (ROS node, Gazebo wiring) done. Next: PX4 hover drone runs,
-the ArUco drone input, and the evaluation matrix.
+Status: step 1 (offline port + parity check) and step 2 (ROS node, Gazebo wiring) done. The evaluation matrix with
+the model drone input is run for group A in calm water and two wave heights (section 7). Next: the ArUco drone input
+(camera image -> marker pose), then the full matrix.
 
 ## 1. What runs where
 
@@ -136,9 +137,11 @@ Other parameters:
 | parameter | default | meaning |
 |---|---|---|
 | `seed` | 0 | measurement draws per episode: seed + 1000 x episode |
+| `episode_seed` | -1 | >= 0: the measurement seed of the next episodes instead (`rl_eval` sets it per placement) |
+| `base_level`, `drone_source` | L2, model | read again at each `/rl/start`: a change rebuilds the input models, no restart needed |
 | `kill_drone` | true | `/sim/drone_kill` when the judge confirms the grasp (Isaac: thrust cut) |
 | `test_action` | '' | plumbing checks instead of the actor: `zero` (arm still, gripper open) or `scripted` (steer onto the true grasp point, close) |
-| `log_dir` | '' | `episodes.jsonl` (one result per episode) and `episode_<n>_seed<s>.pt` (per policy step: input, action, joints, commands, phase, distance, poses) |
+| `log_dir` | '' | `episodes.jsonl` (one result per episode) and `episode_<n>_<base>_<drone>_seed<s>.pt` (per policy step: input, action, joints, commands, phase, distance, poses) |
 
 `/rl/start` is refused when there is no ground truth, the protective stop is on, the base history is shorter than
 5 s, or another node publishes `/joint_command`. ROS 2 delivers a service request to every server of the name, so two
@@ -159,3 +162,68 @@ are pushed open again (0.5 -> 0.04 rad in one episode), and the arm's tracking e
 stop is at 5°). In Isaac the drone hovers on a controller and gives way. The slip failure is the same effect: at the
 kill the drone drops 1.2 cm in the closed fingers. **Policy runs therefore use the PX4 hover drone
 (`drone_motion:=static`). `drone_mode:=fixed` is for plumbing checks only.**
+
+## 6. Evaluation matrix (`rl_eval`)
+
+`rl_eval` repeats each drone placement for every input condition, with the same measurement seed. For placement i it
+sets the scene's `seed` and `draw_index` = i, so `/sim/reset` draws the same grasp point, jitter and yaw again
+([`scene.md`](scene.md)). It sets the node's `base_level`, `drone_source` and `episode_seed` = seed + i, then resets,
+waits `--settle`, and starts. The conditions run interleaved per placement, so a slow drift of the scene affects all
+of them alike.
+
+```bash
+# scene + rl_policy_node as in 5, then:
+ros2 run ocean_sim2sim_rl rl_eval --n 10 --conditions L2:model,L1:model,L1_truth:model --groups A \
+    --scene-seed 0 --seed 0 --out ~/rl_runs/t9_calm_A.jsonl
+```
+
+It writes one JSON line per episode (node result + condition + reset answer) and prints a table of successes and
+failure reasons per condition at the end. `--points x45_y+00_z70,...` uses named points instead of a group box.
+
+## 7. Results: t9 `model_3398`, group A, PX4 hover, model drone input (2026-12-28)
+
+Scene: `drone_motion:=static` (PX4 holds the hover point), no wind, `--scene-seed 0 --seed 0`, placements 0-9 (grasp
+points in the A box, yaw -85..+75°). Same 10 placements in every run.
+
+| waves | L2 | L1 | L1_truth |
+|---|---|---|---|
+| calm (`wave_gain:=0`) | 10/10 | 10/10 | 10/10 |
+| `wave_gain:=0.15` (heave about Isaac mid) | 10/10 | 10/10 | 10/10 |
+| `wave_gain:=0.3` (heave about Isaac big) | 10/10 | 9/10 | 10/10 |
+
+Successful episodes take 3.5-3.7 s on average. The gripper closes 4-6.5 mm (mean) from the grasp point, and the drone
+slips at most 6.8 mm after the kill (limit 10 mm). The arm tracking error stays at or below 1.1°. No tick was missed,
+and the 99th percentile tick time is at most 18 ms.
+
+Wave strength for comparison (Isaac v2 `BASE_AMPLITUDE`, peak of the summed sines, scaled by U(0.5, 1)):
+
+| Isaac level | heave peak | roll / pitch peak | Gazebo gain with about the same heave ([`waves.md`](waves.md)) |
+|---|---|---|---|
+| small (C1) | 30 mm | 2° | 0.08 |
+| mid (C2) | 60 mm | 4° | 0.16 |
+| big (C3, C4) | 100 mm | 6° | 0.3 |
+
+At the same heave the boat tilts about 4x less than the Isaac platform: gain 0.3 has 1.1° pitch peak.
+
+Base input error against the ground truth at `wave_gain:=0.3` (`scripts/base_input_error.py`, every policy step,
+rms / max):
+
+| base input | gravity [°] | yaw [°] | x, y [mm] | heave [mm] | vertical velocity [mm/s] |
+|---|---|---|---|---|---|
+| L2 | 0.41 / 1.20 | 0.07 / 0.21 | (none: heave only) | 28.9 / 80.6 | 34.9 / 96.7 |
+| L1 | 0.32 / 0.80 | 0.22 / 0.62 | 2.9 / 7.3 | 2.2 / 12.9 | 34.8 / 239 |
+| L1_truth | 0 | 0 | 0 | 0 | 0 |
+
+The true heave was 41-48 mm rms. L2 recovers only part of it, because the L2 heave is a high-pass of the IMU, and the
+5 s waves are at the low edge of Isaac's 0.2-1.5 Hz band. All 10 L2 episodes still succeeded. The policy steers on
+the drone estimate relative to the TCP, which contains the base motion already.
+
+The one failure (placement 1, L1, `drone_pushed_closing`) is not a base input error: the L1 heave error was under
+1.5 mm at the time. The boat was rising at about 130 mm/s. The TCP passed the grasp point (3 mm, then 18 mm), and the
+policy closed 18-25 mm away, so the closing fingers pushed the drone. Each condition starts at a different sim time
+and so meets a different wave phase. One failure in 30 therefore does not separate L1 from L1_truth; a difference
+between base inputs would need many more episodes or the same wave phase per placement.
+
+**Conclusion for t9 with the model drone input:** in group A, up to Isaac-big heave, the base input (L2, L1, L1_truth)
+makes no measurable difference: 89 of 90 grasps succeeded. The open questions are the real camera drone input (ArUco)
+and the placements outside the training box (groups B-D).

@@ -322,7 +322,7 @@ Without the devices: `ros2 run ocean_sim2sim_teleop check_xr_teleop.py` (scripte
 | `ocean_sim2sim_policy` | openpi policy client (port of the Isaac Sim client: observation pairing, action chunks at 60 Hz, safety limits), fake server, offline test |
 | `ocean_sim2sim_recording` | boat motion recordings for the ship motion predictor: `record_run.py` (one run in one command), `arm_motion_node.py` (fixed / scripted capture-like arm motion), `bag_to_table.py` (exact 100 Hz table), `e2_sign_check.py` |
 | `ocean_sim2sim_follow` | drone follows the boat by the deck AprilTag (sim only): drone camera (`camera.py`), boat Kalman filter (`tagfilter.py`), follow logic (`follow.py`), `tag_follow_node.py` (pupil-apriltags -> PX4 setpoints), `follow_eval.py`, `check_follow.py` |
-| `ocean_sim2sim_rl` | drone_grasp_rl v2 RL grasp policies (Isaac Lab / RSL-RL checkpoints): `rl_policy_node` (120 Hz joint stream, 30 Hz policy), the Isaac task's input, action, judge and terminations ported line by line, `scripts/check_rl_offline.py` (parity with drone_grasp_rl itself), `scripts/import_isaac_rl.py` ([`docs/rl_policy.md`](docs/rl_policy.md)) |
+| `ocean_sim2sim_rl` | drone_grasp_rl v2 RL grasp policies (Isaac Lab / RSL-RL checkpoints): `rl_policy_node` (120 Hz joint stream, 30 Hz policy), `rl_eval` (evaluation matrix: same placements and seeds per input condition), the Isaac task's input, action, judge and terminations ported line by line, `scripts/check_rl_offline.py` (parity with drone_grasp_rl itself), `scripts/base_input_error.py`, `scripts/import_isaac_rl.py` ([`docs/rl_policy.md`](docs/rl_policy.md)) |
 | `ocean_sim2sim_teleop` | PICO VR arm teleop node (port of the Isaac Sim `xr_teleop_node`: One Euro filter, differential IK from `/robot_description`, controller buttons), episode recorder `record_toggle.py`, `plot_bag_imu.py`, headset-less test |
 
 ### Boat with an arm
@@ -358,7 +358,7 @@ Arm control: `gz_ros2_control` with `joint_trajectory_controller` (position) for
 | [`docs/grasp_demo.md`](docs/grasp_demo.md) | scripted drone grasp demo and judge (`grasp_demo.py`), results |
 | [`docs/waves.md`](docs/waves.md) | wave settings and measured base motion per wave gain, comparison with the Isaac Sim moving base |
 | [`docs/policy.md`](docs/policy.md) | openpi policy client (`policy_client_node.py`) |
-| [`docs/rl_policy.md`](docs/rl_policy.md) | drone_grasp_rl v2 RL policy node: port, offline parity check, Gazebo runs, base / drone input matrix |
+| [`docs/rl_policy.md`](docs/rl_policy.md) | drone_grasp_rl v2 RL policy node: port, offline parity check, Gazebo runs, evaluation matrix (`rl_eval`) and results |
 | [`docs/regression.md`](docs/regression.md) | one-command regression suite (`regression.py`), checks and expected values |
 | [`docs/apriltag.md`](docs/apriltag.md) | AprilTag plate on the boat deck (for a later drone-follows-boat option) |
 | [`docs/teleop.md`](docs/teleop.md) | PICO VR arm teleop, transmitter drone teleop, episode recording, IMU plots |

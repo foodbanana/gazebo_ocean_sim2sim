@@ -112,6 +112,10 @@ class RlPolicyNode(Node):
         self.base_level = str(p('base_level', 'L2').value)
         self.drone_source = str(p('drone_source', 'model').value)
         self.seed = int(p('seed', 0).value)
+        # base_level, drone_source and episode_seed may be changed between episodes (ros2 param set): read at /rl/start.
+        # episode_seed -1 = seed + 1000 x episode number; >= 0 = this seed (same draws for several conditions)
+        p('episode_seed', -1)
+        self.episode_seed = -1
         self.lead_time = float(p('lead_time', 0.0278).value)
         self.rest_average = float(p('rest_average', 5.0).value)
         self.boat_link = str(p('boat_link', 'wamv/base_link').value)
@@ -128,12 +132,9 @@ class RlPolicyNode(Node):
             raise RuntimeError(f'test_action must be empty, zero or scripted: {self.test_action}')
         if not ck_path:
             raise RuntimeError('parameter checkpoint (path of <run>/model_<n>.pt) is required')
-        if self.base_level not in BASE_LEVELS:
-            raise RuntimeError(f'base_level must be one of {BASE_LEVELS}: {self.base_level}')
-        if self.drone_source not in DRONE_SOURCES:
-            raise RuntimeError(f'drone_source must be one of {DRONE_SOURCES}: {self.drone_source}')
-        if self.drone_source == 'aruco':
-            raise RuntimeError('drone_source aruco: not implemented yet (step 3 of docs/rl_policy.md)')
+        why = self._check_inputs(self.base_level, self.drone_source)
+        if why:
+            raise RuntimeError(why)
         self.ck = Checkpoint(ck_path)
         self.get_logger().info(self.ck.summary())
         self.arm_cfg = self.ck.action_cfg('arm_action')
@@ -173,6 +174,16 @@ class RlPolicyNode(Node):
                                f'lead {self.lead_time * 1000:.1f} ms'
                                + (f', TEST ACTIONS {self.test_action} (not the actor)' if self.test_action else '')
                                + '; waiting for /robot_description')
+
+    @staticmethod
+    def _check_inputs(level, source):
+        if level not in BASE_LEVELS:
+            return f'base_level must be one of {BASE_LEVELS}: {level}'
+        if source not in DRONE_SOURCES:
+            return f'drone_source must be one of {DRONE_SOURCES}: {source}'
+        if source == 'aruco':
+            return 'drone_source aruco: not implemented yet (step 3 of docs/rl_policy.md)'
+        return None
 
     # -- inputs ------------------------------------------------------------------------------------------------
     def _on_description(self, msg):
@@ -352,7 +363,7 @@ class RlPolicyNode(Node):
                     t = rest.R.T @ (p - rest.pos)
                     vals.append((t[2], math.atan2(math.sin(y - rest.yaw), math.cos(y - rest.yaw))))
                 past = torch.tensor(vals, dtype=torch.float32).T
-        seed = self.seed + 1000 * self.episodes_done
+        seed = self.episode_seed if self.episode_seed >= 0 else self.seed + 1000 * self.episodes_done
         ag.reset(s.q, s.gripper_angle, base_in_rest, past, seed=seed)
         drone_b = rot.quat_apply_inverse(s.base_quat, s.drone_pos - s.base_pos)[0]
         self.episode = ep = {
@@ -436,8 +447,10 @@ class RlPolicyNode(Node):
             d.mkdir(parents=True, exist_ok=True)
             with open(d / 'episodes.jsonl', 'a') as f:
                 f.write(json.dumps(res) + '\n')
-            torch.save({'result': res, 'log': ep['log'], 'terms': self.agent.term_names},
-                       d / f'episode_{ep["index"]:04d}_seed{ep["seed"]}.pt')
+            rest = ep['rest']
+            torch.save({'result': res, 'log': ep['log'], 'terms': self.agent.term_names,
+                        'rest': {'pos': rest.pos.tolist(), 'yaw': rest.yaw}},   # base truth in the rest frame
+                       d / f'episode_{ep["index"]:04d}_{self.base_level}_{self.drone_source}_seed{ep["seed"]}.pt')
 
     # -- services ----------------------------------------------------------------------------------------------
     def _on_start(self, req, res):
@@ -454,11 +467,19 @@ class RlPolicyNode(Node):
             why = 'another node publishes /joint_command (a second policy or teleop node?)'
         elif not self.base_hist or (self.base_hist[-1][0] - self.base_hist[0][0]) / NS < self.rest_average:
             why = f'less than {self.rest_average} s of base poses for the rest frame'
+        level = str(self.get_parameter('base_level').value)
+        source = str(self.get_parameter('drone_source').value)
+        why = why or self._check_inputs(level, source)
         if why:
             res.success, res.message = False, why
             return res
+        if (level, source) != (self.base_level, self.drone_source):
+            self.agent = Agent(self.ck, self.urdf, level, source, self.seed)
+            self.base_level, self.drone_source = level, source
+            self.get_logger().info(f'inputs changed: base {level}, drone {source}')
+        self.episode_seed = int(self.get_parameter('episode_seed').value)
         self.start_req = True
-        res.success, res.message = True, 'starting at the next tick'
+        res.success, res.message = True, f'starting at the next tick (base {level}, drone {source})'
         return res
 
     def _on_stop(self, req, res):

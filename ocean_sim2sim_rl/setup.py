@@ -22,6 +22,7 @@ setup(
     entry_points={
         'console_scripts': [
             'rl_policy_node = ocean_sim2sim_rl.rl_policy_node:main',
+            'rl_eval = ocean_sim2sim_rl.rl_eval:main',
         ],
     },
 )

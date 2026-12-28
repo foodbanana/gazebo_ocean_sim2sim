@@ -24,7 +24,7 @@
          - else: next point of drone_targets_base (shuffled, one round at a time) + uniform +-drone_offset
          drone yaw relative to the base heading: drone_yaw_deg ([v] or [low, high] uniform; follow motions:
          drone_yaw_deg_follow, the drone camera has to see the tag). All draws from seed + reset count
-         (same seed = same sequence). Labels in the response: distance from the training box, inside the safety
+         (same seed = same sequence; draw_index >= 0 replaces the reset count, to repeat placements). Labels in the response: distance from the training box, inside the safety
          filter box, reach map label, marker in the wrist camera view at the start pose.
          The draw is made before step 1: a bad drone_point / drone_groups refuses the reset with nothing changed.
       5. spawn anchor + drone there (mean robot base, as at the start), wait for "attached"
@@ -184,6 +184,9 @@ class SceneNode(Node):
         self.positions = Positions(resolve_positions_file(pos_file)) if pos_file else None
         p('drone_groups', ['A'])
         p('drone_point', '')
+        # evaluation: the draw (grasp point in a box group, jitter, yaw, hover seed) of reset number draw_index instead of
+        # the reset count, so the same placements can be repeated for several conditions (-1 = the reset count)
+        p('draw_index', -1)
         p('drone_yaw_deg', [0.0])
         p('drone_yaw_deg_follow', [0.0])
         flat = [float(v) for v in (p('drone_targets_base', rclpy.Parameter.Type.DOUBLE_ARRAY).value or [])]
@@ -687,7 +690,11 @@ class SceneNode(Node):
     def _on_reset(self, req, res):
         why = ('scene not ready yet (boat settling / drone not spawned)' if not self.spawned else 'reset already running' if self.busy
                else self.arm_not_ready())
-        k = self.reset_count
+        seed = int(self.get_parameter('seed').value)
+        if seed >= 0:                     # set at run time: takes effect at this reset
+            self.seed = seed
+        di = int(self.get_parameter('draw_index').value)
+        k = di if di >= 0 else self.reset_count
         draw = None
         if not why and self.drone_mode != 'none':
             try:
@@ -760,7 +767,7 @@ class SceneNode(Node):
             self.reset_count += 1
             self._odom_origin()           # episode start = odom origin
             r5 = (lambda v: None if v is None else [round(a, 5) for a in v])
-            info = {'reset_count': self.reset_count, 'seed': self.seed, 'offset_seed': self.seed + k,
+            info = {'reset_count': self.reset_count, 'seed': self.seed, 'draw_index': k, 'offset_seed': self.seed + k,
                     'drone_group': draw and draw['group'], 'drone_target': name, 'drone_target_base': target,
                     'drone_offset': r5(offset), 'drone_grasp_base': r5(draw and draw['grasp']),
                     'drone_pos_base': r5(pos_base),
