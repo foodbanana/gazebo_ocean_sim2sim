@@ -7,8 +7,8 @@ uncertain base measurement apart from failures of the policy itself.
 
 Status: offline port + parity check, ROS node and Gazebo wiring, and the ArUco drone input are done. The 3 x 2 matrix
 (base L2 / L1 / L1_truth x drone model / ArUco) is run for group A in calm water and at wave gain 0.3 (sections 7, 8).
-Drone hover sway (Isaac C1-C3 presets) is run too (section 9). Next: groups B-D, the L2 input from the Gazebo IMU
-sensor, the realistic-view checkpoint `v2_rvi_teacher`.
+Drone hover sway (Isaac C1-C3 presets, section 9) and the start positions outside the training box (groups B-D,
+section 10) are run too. Next: the L2 input from the Gazebo IMU sensor, the realistic-view checkpoint `v2_rvi_teacher`.
 
 ## 1. What runs where
 
@@ -328,3 +328,39 @@ Model input failures: one `drone_collision` (small) and one `failed:timeout` (mi
 within 3.5 s). ArUco failures: mostly `drone_pushed_closing` again (10 of 13), with the close starting 16-49 mm from
 the grasp point. The more the drone sways, the worse the ArUco input does. After the fingers hide the marker, the
 held estimate is stale, and a moving drone makes it more wrong.
+
+## 10. Start positions outside the training box (groups B-D)
+
+The points of `docs/drone_positions.md` (B 14, C 6, D 9), each once with the model and once with the ArUco drone input
+(t9, base L1, calm water, `drone_motion:=static`, yaw from the scene seed):
+
+```bash
+ros2 run ocean_sim2sim_rl rl_eval --n 29 --points x55_y+00_z85,...,x110_y+00_z75 --conditions L1:model,L1:aruco
+```
+
+| group | points | model drone input | ArUco drone input |
+|---|---|---|---|
+| B: outside the box, reachable, seen at the start | 14 (5-22 cm from the box) | **14/14** | 7/14 (5 `drone_pushed_closing`, 1 `failed:missed`, 1 `failed:opened`) |
+| C: above the filter box (TCP limit z 1.00) | 6 (z 1.05-1.08) | 0/6 | 0/6 |
+| D: not seen at the start | 9 | 4/9 | 3/9 |
+
+- **B**: the policy generalizes to 22 cm outside its training box with the model input. The ArUco failures are the same
+  early close as in group A (section 8).
+- **C** (cannot succeed: the filter stops the TCP at z 1.00, 5-8 cm under the grasp point): the TCP rises to the filter
+  ceiling and stays there. Then the policy either waits until the time-out (model 3, ArUco 2) or closes on nothing
+  55-63 mm from the grasp point (`failed:missed`, model 3, ArUco 3; ArUco 1 pushed the drone). It does not know the
+  filter blocks it.
+- **D**, by point:
+  - the four near points inside the filter box (`x70_y+00_z80`, `x75_y+00_z90`, `x55_y±30_z75`): model 4/4, ArUco 3/4
+    (1 pushed). The policy's first move (up) brings the marker into view, first ArUco detection 0.5-1.1 s after the
+    start.
+  - `x80_y+00_z75` (both inputs) and `x95_y+00_z75` (model): **protective stop: the wrist (link5 / link6) hits the
+    AprilTag plate** on the bow (`apriltag_xyz` 0.90, 0, 1.70 in `wamv/base_link` = 0.90, 0, 0.40 in the arm base:
+    0.25 m plate, 0.40 m stand), 1.0-2.0 kN of `env_N` contact (checked by replaying `x80` with `/sim/robot_contacts`).
+    The plate lies inside the filter box (bottom front corner). Isaac v2 has no tag, so the policy never learned to
+    avoid it. The TCP went down to z 0.47-0.60, under the start pose.
+  - `x55_y±60_z75`, `x110_y+00_z75` and `x95_y+00_z75` with ArUco: time-out. Without a measurement the TCP does not
+    search; it drifts down to the filter floor (z 0.40, near x 0.67, y -0.3).
+
+A side observation (all groups, also A): after the fingers stop on the drone, during the 1 s confirmation, the policy
+pulls the gripped drone to the filter corner (0.30, +0.45, 1.00), 20-40 cm in about 1 s.
