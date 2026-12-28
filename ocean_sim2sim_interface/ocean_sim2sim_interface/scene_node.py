@@ -695,6 +695,7 @@ class SceneNode(Node):
             self.seed = seed
         di = int(self.get_parameter('draw_index').value)
         k = di if di >= 0 else self.reset_count
+        self.hover_preset = str(self.get_parameter('hover_preset').value)   # may be set at run time (evaluation)
         draw = None
         if not why and self.drone_mode != 'none':
             try:
@@ -768,6 +769,7 @@ class SceneNode(Node):
             self._odom_origin()           # episode start = odom origin
             r5 = (lambda v: None if v is None else [round(a, 5) for a in v])
             info = {'reset_count': self.reset_count, 'seed': self.seed, 'draw_index': k, 'offset_seed': self.seed + k,
+                    'hover_preset': self.hover_preset if self.drone_motion == 'hover' else None,
                     'drone_group': draw and draw['group'], 'drone_target': name, 'drone_target_base': target,
                     'drone_offset': r5(offset), 'drone_grasp_base': r5(draw and draw['grasp']),
                     'drone_pos_base': r5(pos_base),

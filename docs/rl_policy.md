@@ -7,7 +7,8 @@ uncertain base measurement apart from failures of the policy itself.
 
 Status: offline port + parity check, ROS node and Gazebo wiring, and the ArUco drone input are done. The 3 x 2 matrix
 (base L2 / L1 / L1_truth x drone model / ArUco) is run for group A in calm water and at wave gain 0.3 (sections 7, 8).
-Next: the realistic-view checkpoint `v2_rvi_teacher`, groups B-D, the L2 input from the Gazebo IMU sensor.
+Drone hover sway (Isaac C1-C3 presets) is run too (section 9). Next: groups B-D, the L2 input from the Gazebo IMU
+sensor, the realistic-view checkpoint `v2_rvi_teacher`.
 
 ## 1. What runs where
 
@@ -291,3 +292,39 @@ depth). The policy has learned "the marker is gone, so I am there", and closes w
 drone input of the real camera: the fingers hide the marker 3-4 cm before the grasp point, which t9 never saw in
 training. The realistic-view checkpoint `v2_rvi_teacher` (finger occlusion in the view test) addresses exactly
 this and runs on the same matrix when it is available.
+
+## 9. Drone hover sway (`drone_motion:=hover`)
+
+Isaac v2 moves the drone's hover target per curriculum level (`curriculum.HOVER_PRESET`: C0 static, C1 small,
+C2 mid, C3 / C4 big). The Gazebo presets (`ocean_sim2sim_drone/config/drone_px4.yaml` `hover_presets`) have the same
+values. Both come from the data collection repo's `drone_iris.yaml`:
+
+| preset | amplitude x, y, z | sine frequencies |
+|---|---|---|
+| small | 20, 20, 10 mm | 0.2-0.5 Hz |
+| mid | 30, 30, 15 mm | 0.05-0.3 Hz |
+| big | 50, 50, 20 mm | 0.05-0.3 Hz |
+
+Two changes for this:
+
+- `drone_pushed_closing` measures the drone against its **current hover target**, as Isaac does (`reference_pos_w`),
+  not against its start position: `rl_policy_node` takes the PX4 position setpoint (`target` of `/drone/px4/state`,
+  10 Hz) and interpolates it to the policy step (result key `drone_reference`: `px4`, or `start` without PX4).
+- The scene reads `hover_preset` at every reset, so `rl_eval --hover-preset small|mid|big` switches it without a
+  relaunch.
+
+The sway is slow: with big, the drone moved about 6 mm in the 0.6 s before the close.
+
+Results (t9, group A placements 0-9, calm water, base L1, same placements and seeds; static = section 7/8):
+
+| hover | model drone input | ArUco drone input |
+|---|---|---|
+| static | 10/10 | 9/10 |
+| small | 9/10 | 7/10 |
+| mid | 9/10 | 6/10 |
+| big | 10/10 | 4/10 |
+
+Model input failures: one `drone_collision` (small) and one `failed:timeout` (mid: closed 13 mm off, not confirmed
+within 3.5 s). ArUco failures: mostly `drone_pushed_closing` again (10 of 13), with the close starting 16-49 mm from
+the grasp point. The more the drone sways, the worse the ArUco input does. After the fingers hide the marker, the
+held estimate is stale, and a moving drone makes it more wrong.

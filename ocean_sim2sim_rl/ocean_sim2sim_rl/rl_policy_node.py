@@ -164,6 +164,7 @@ class RlPolicyNode(Node):
         self.joint_buf = deque(maxlen=480)        # (ns, q) of every joint state (images are stamped at any step)
         self.dets = deque(maxlen=64)              # ArUco detections: capture t, available t, e_b, e_t, yaw
         self.latest_js_ns = 0
+        self.px4_target = deque(maxlen=8)        # (sim t, PX4 position setpoint in the world) from /drone/px4/state
         self.boat_gt = deque(maxlen=480)
         self.drone_gt = deque(maxlen=480)
         self.contacts = deque(maxlen=480)
@@ -185,6 +186,7 @@ class RlPolicyNode(Node):
         self.create_subscription(String, '/sim/robot_contacts', self._on_contacts, 100)
         self.create_subscription(Bool, '/protective_stop', self._on_pstop, 10)
         self.create_subscription(CameraInfo, self.camera_info_topic, self._on_camera_info, 10)
+        self.create_subscription(String, '/drone/px4/state', self._on_px4_state, 10)
         self.create_subscription(Image, self.image_topic, self._on_image, 5)
         self.cmd_pub = self.create_publisher(JointState, '/joint_command', 100)
         self.grip_pub = self.create_publisher(Float64, '/gripper/command', 10)
@@ -227,6 +229,33 @@ class RlPolicyNode(Node):
         self.get_logger().info(f'ArUco drone input: {self.drone_model} marker {np.round(marker[0], 4).tolist()} in '
                                f'the body, K fx {msg.k[0]:.2f} cx {msg.k[2]:.2f} cy {msg.k[5]:.2f}, '
                                f'{msg.width}x{msg.height}')
+
+    def _on_px4_state(self, msg):
+        try:
+            d = json.loads(msg.data)
+        except ValueError:
+            return
+        if d.get('t') is not None and d.get('target') is not None and d.get('armed'):
+            self.px4_target.append((float(d['t']), np.asarray(d['target'], dtype=np.float64)))
+
+    def _drone_reference(self, ep, now):
+        """Hover target of the drone (world) for drone_pushed (Isaac: the hover controller's reference_pos_w): the PX4
+        position setpoint (10 Hz in /drone/px4/state) interpolated to now (extrapolated by at most 0.1 s, then held);
+        the drone's start position without PX4 (drone_mode fixed)."""
+        pts = [(t, x) for t, x in self.px4_target if t >= ep['t0'] - 1.0]
+        if not pts:
+            ep['ref_source'] = 'start'
+            return ep['drone_ref']
+        ep['ref_source'] = 'px4'
+        if len(pts) == 1:
+            return t32(pts[-1][1])
+        (t0, x0), (t1, x1) = pts[-2], pts[-1]
+        for a, b in zip(pts, pts[1:]):
+            if a[0] <= now <= b[0]:
+                (t0, x0), (t1, x1) = a, b
+                break
+        f = min((now - t0) / (t1 - t0), 1.0 + 0.1 / (t1 - t0)) if t1 > t0 else 1.0
+        return t32(x0 + (x1 - x0) * f)
 
     def _joints_at(self, ns):
         for t, q in reversed(self.joint_buf):
@@ -425,7 +454,7 @@ class RlPolicyNode(Node):
         if k // self.decimation > ep['policy_steps']:
             ep['policy_steps'] = k // self.decimation
             s = self._state(ns, js, base, drone)
-            s.drone_reference = ep['drone_ref']
+            s.drone_reference = self._drone_reference(ep, s.time)
             done, reasons = ag.judge_step(s)
             if ag.kill_drone and self.kill_drone and not ep['killed']:
                 ep['killed'] = True
@@ -485,7 +514,7 @@ class RlPolicyNode(Node):
             'history_s': round(len(past[0]) * self.ck.step_dt, 1) if past is not None else None,
             'max_track_err': 0.0, 'min_dist': math.inf, 'wall0': time.time(),
             'images': [], 'det_t': s.time, 'n_dets': 0}
-        s.drone_reference = ep['drone_ref']
+        s.drone_reference = self._drone_reference(ep, s.time)
         ag.observe(s, base_in_rest)
         self._act(ep, s)
         q_cmd, qd_cmd = ag.physics_tick(base_in_rest)
@@ -496,7 +525,6 @@ class RlPolicyNode(Node):
             f'{rest.samples} ticks, L2 history {ep["history_s"]} s')
 
     def _act(self, ep, s):
-        s.drone_reference = ep['drone_ref']
         action = None
         if self.test_action == 'zero':
             action = torch.tensor([[0.0, 0.0, 0.0, 2.0]])
@@ -553,7 +581,7 @@ class RlPolicyNode(Node):
                            'p99': round(float(np.percentile(ep['tick_ms'], 99)), 2) if ep['tick_ms'] else None,
                            'max': round(float(np.max(ep['tick_ms'])), 2) if ep['tick_ms'] else None},
                'wall_s': round(time.time() - ep['wall0'], 2), 'stats': dict(self.stats),
-               'aruco': self._aruco_summary(ep['images'])}
+               'aruco': self._aruco_summary(ep['images']), 'drone_reference': ep.get('ref_source')}
         self.episode_pub.publish(String(data=json.dumps(res)))
         self.get_logger().info(f'episode {ep["index"]} end: {reasons} after {res["duration_s"]} s, judge '
                                f'{res["judge"]["phase"]}, min dist {res["min_dist"]} m, max tracking error '
