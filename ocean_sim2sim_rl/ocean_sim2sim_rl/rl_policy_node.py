@@ -2,7 +2,7 @@
 
 Needs the scene launched with the true state and the 120 Hz command stream:
 
-  ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_mode:=fixed ground_truth:=true arm_command:=stream
+  ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py drone_motion:=static ground_truth:=true arm_command:=stream
   ros2 run ocean_sim2sim_rl rl_policy_node --ros-args -p checkpoint:=<run>/model_<n>.pt -p base_level:=L2
 
 Clock: the 120 Hz physics ticks of the policy loop are the /joint_state_broadcaster/joint_states messages (240 Hz,
@@ -16,8 +16,14 @@ lead_time: the Gazebo joints follow a position command with a first-order lag (g
 proportional gain 0.15 per 240 Hz step: 27.8 ms), where Isaac's drives get the position and the velocity target; the
 lead gives the same tracking at constant velocity.
 
+Drone input: drone_source model (Isaac measurement model on the true state) or aruco (the wrist color image: ArUco
+marker -> solvePnP -> drone pose, with the joints at the image's capture time; ocean_sim2sim_rl.aruco). A detection
+reaches the policy step after it was processed (sim time). With the model source the ArUco estimate runs alongside
+(aruco_shadow) and is logged, so both can be compared on the same trajectory.
+
 Topics in:  /robot_description, /joint_state_broadcaster/joint_states, /sim/boat_ground_truth,
-            /sim/drone_ground_truth, /sim/robot_contacts (drone contact forces), /protective_stop
+            /sim/drone_ground_truth, /sim/robot_contacts (drone contact forces), /protective_stop,
+            /cam/wrist/color/image_raw + camera_info (ArUco)
 Topics out: /joint_command, /gripper/command, /rl/status (JSON per policy step), /rl/episode (JSON per episode)
 Services:   /rl/start (std_srvs/Trigger): start an episode at the next tick (after /sim/reset of the scene);
             /rl/stop: end it. The drone is switched off by /sim/drone_kill when the judge confirms the grasp.
@@ -41,9 +47,13 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Float64, String
 from std_srvs.srv import Trigger
 
+from ament_index_python.packages import get_package_share_directory
+from ocean_sim2sim_interface.drone_positions import marker_from_sdf
 from ocean_sim2sim_interface.kinematics import Chain
+from sensor_msgs.msg import CameraInfo, Image
 
-from . import rot
+from . import measure, rot
+from .aruco import ArucoDrone, corner_rectangle_check
 from .agent import BASE_LEVELS, DRONE_SOURCES, Agent
 from .control import kinematics
 from .episode import PHASE_NAMES, RobotBodies, State
@@ -128,6 +138,11 @@ class RlPolicyNode(Node):
         # plumbing checks instead of the actor: zero (arm still, gripper open) or scripted (steer the TCP onto the true
         # grasp point and close there, ocean_sim2sim_rl.offline_scenario.scripted_action)
         self.test_action = str(p('test_action', '').value)
+        # ArUco drone input (drone_source aruco; with model: logged alongside when aruco_shadow)
+        self.aruco_shadow = bool(p('aruco_shadow', True).value)
+        self.image_topic = str(p('image_topic', '/cam/wrist/color/image_raw').value)
+        self.camera_info_topic = str(p('camera_info_topic', '/cam/wrist/color/camera_info').value)
+        self.drone_model = str(p('drone_model', 'spry_plus_aruco').value)
         if self.test_action not in ('', 'zero', 'scripted'):
             raise RuntimeError(f'test_action must be empty, zero or scripted: {self.test_action}')
         if not ck_path:
@@ -144,6 +159,11 @@ class RlPolicyNode(Node):
 
         self.agent = None
         self.urdf = None
+        self.aruco = None
+        self.cam_info = None
+        self.joint_buf = deque(maxlen=480)        # (ns, q) of every joint state (images are stamped at any step)
+        self.dets = deque(maxlen=64)              # ArUco detections: capture t, available t, e_b, e_t, yaw
+        self.latest_js_ns = 0
         self.boat_gt = deque(maxlen=480)
         self.drone_gt = deque(maxlen=480)
         self.contacts = deque(maxlen=480)
@@ -164,6 +184,8 @@ class RlPolicyNode(Node):
         self.create_subscription(Odometry, '/sim/drone_ground_truth', lambda m: self._on_gt(self.drone_gt, m), 100)
         self.create_subscription(String, '/sim/robot_contacts', self._on_contacts, 100)
         self.create_subscription(Bool, '/protective_stop', self._on_pstop, 10)
+        self.create_subscription(CameraInfo, self.camera_info_topic, self._on_camera_info, 10)
+        self.create_subscription(Image, self.image_topic, self._on_image, 5)
         self.cmd_pub = self.create_publisher(JointState, '/joint_command', 100)
         self.grip_pub = self.create_publisher(Float64, '/gripper/command', 10)
         self.status_pub = self.create_publisher(String, '/rl/status', 100)
@@ -181,16 +203,94 @@ class RlPolicyNode(Node):
             return f'base_level must be one of {BASE_LEVELS}: {level}'
         if source not in DRONE_SOURCES:
             return f'drone_source must be one of {DRONE_SOURCES}: {source}'
-        if source == 'aruco':
-            return 'drone_source aruco: not implemented yet (step 3 of docs/rl_policy.md)'
         return None
 
+    def _agent(self, level, source):
+        return Agent(self.ck, self.urdf, level, source, self.seed, shadow_aruco=self.aruco_shadow)
+
     # -- inputs ------------------------------------------------------------------------------------------------
+    def _on_camera_info(self, msg):
+        if self.aruco is not None or self.urdf is None:
+            return
+        self.cam_info = msg
+        sdf = Path(get_package_share_directory('ocean_sim2sim_gazebo')) / 'models' / self.drone_model / 'model.sdf'
+        marker = marker_from_sdf(sdf.read_text())
+        if marker is None:
+            self.get_logger().warn(f'{sdf}: no aruco_0_frame, no ArUco drone input')
+            self.aruco = False
+            return
+        grasp_offset = self.ck.termination_params('grasp_success')['grasp_offset']
+        self.aruco = ArucoDrone(self.urdf, self.joints, np.array(msg.k).reshape(3, 3), np.array(msg.d), marker,
+                                grasp_offset, base_link=self.arm_cfg['base_link'], tcp_link=self.arm_cfg['tip_link'])
+        self.cam_link = kinematics(self.urdf, self.arm_cfg['base_link'], 'wrist_camera', self.joints)
+        self.grasp_offset = np.asarray(grasp_offset, dtype=np.float64)
+        self.get_logger().info(f'ArUco drone input: {self.drone_model} marker {np.round(marker[0], 4).tolist()} in '
+                               f'the body, K fx {msg.k[0]:.2f} cx {msg.k[2]:.2f} cy {msg.k[5]:.2f}, '
+                               f'{msg.width}x{msg.height}')
+
+    def _joints_at(self, ns):
+        for t, q in reversed(self.joint_buf):
+            if abs(t - ns) <= self.tick_ns // 4:
+                return q
+            if t < ns:
+                return None
+        return None
+
+    def _on_image(self, msg):
+        if not self.aruco:
+            return
+        ns = stamp_ns(msg.header.stamp)
+        q = self._joints_at(ns)
+        if q is None:
+            self.stats['image_no_joints'] = self.stats.get('image_no_joints', 0) + 1
+            return
+        w0 = time.perf_counter()
+        img = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.step)[:, :msg.width * 3]
+        img = img.reshape(msg.height, msg.width, 3)
+        if msg.encoding == 'bgr8':
+            img = img[:, :, ::-1]
+        corners = self.aruco.detect(img)
+        m = self.aruco.measure(corners, q) if corners is not None else None
+        avail = max(self.get_clock().now().nanoseconds, self.latest_js_ns)
+        ms = (time.perf_counter() - w0) * 1000
+        if m is not None:
+            self.dets.append({'t': ns / NS, 'avail': avail / NS, 'e_b': m['e_b'], 'e_t': m['e_t'], 'yaw': m['yaw']})
+        ep = self.episode
+        if ep is not None:
+            ep['images'].append(self._image_record(ns, q, corners, m, (avail - ns) / 1e6, ms))
+
+    def _image_record(self, ns, q, corners, m, latency_ms, ms):
+        """Per image of an episode: detection, ArUco measurement and the truth at the capture time, Isaac's view test."""
+        rec = {'t': ns / NS, 'detected': m is not None, 'latency_ms': round(latency_ms, 2), 'proc_ms': round(ms, 2)}
+        if corners is not None:
+            rec['edge_px'] = round(corner_rectangle_check(corners), 1)
+        if m is not None:
+            rec.update(e_b=[round(v, 5) for v in m['e_b']], e_t=[round(v, 5) for v in m['e_t']],
+                       yaw=round(m['yaw'], 5), reproj_px=round(m['reproj_px'], 3), depth=round(m['depth'], 4))
+        boat, drone = self._find(self.boat_gt, ns), self._find(self.drone_gt, ns)
+        if boat is None or drone is None:
+            return rec
+        bpos, bquat = self._base(boat)[:2]
+        Rb = quat_matrix(bquat)
+        dp, dq_ = odom_world(drone)[:2]
+        Rd = Rb.T @ quat_matrix(dq_)
+        body = Rb.T @ (np.asarray(dp) - bpos)
+        tcp = self.aruco._pose(self.aruco.tcp, q)
+        e_b = body + Rd @ self.grasp_offset - tcp[:3, 3]
+        yaw = float(rot.euler_xyz_from_quat(rot.quat_from_matrix(torch.as_tensor(Rd)[None]).float())[2][0])
+        cam = self.aruco._pose(self.cam_link, q)
+        view = measure.marker_view(t32(cam[:3, 3]), t32(matrix_quat(cam[:3, :3])), t32(body), t32(matrix_quat(Rd)))
+        seen = bool(measure.marker_seen(view, self.agent.drone.p)[0])
+        rec.update(true_e_b=[round(float(v), 5) for v in e_b], true_yaw=round(yaw, 5), isaac_seen=seen,
+                   true_depth=round(float(view[0][0]), 4), u=round(float(view[1][0]), 1), v=round(float(view[2][0]), 1),
+                   cos=round(float(view[4][0]), 3))
+        return rec
+
     def _on_description(self, msg):
         if self.agent is not None:
             return
         self.urdf = msg.data
-        self.agent = Agent(self.ck, self.urdf, self.base_level, self.drone_source, self.seed)
+        self.agent = self._agent(self.base_level, self.drone_source)
         self.bodies = RobotBodies(lambda u, b, t, j: kinematics(u, b, t, j), self.urdf, self.joints,
                                   self.arm_cfg['base_link'])
         T = Chain(self.urdf, self.boat_link, self.arm_cfg['base_link']).fk([])
@@ -219,6 +319,9 @@ class RlPolicyNode(Node):
         if self.agent is None:
             return
         ns = stamp_ns(msg.header.stamp)
+        self.latest_js_ns = max(self.latest_js_ns, ns)
+        idx = {n: i for i, n in enumerate(msg.name)}
+        self.joint_buf.append((ns, [msg.position[idx[n]] for n in self.joints]))
         k = round(ns / self.tick_ns)
         if abs(ns - k * self.tick_ns) > self.tick_ns // 4:
             return                    # a 240 Hz step between two 120 Hz ticks
@@ -333,13 +436,21 @@ class RlPolicyNode(Node):
             if done:
                 self._end(reasons)
                 return
-            ag.observe(s, base_in_rest)
+            ag.observe(s, base_in_rest, self._detections(ep, s.time), s.time)
             self._act(ep, s)
         q_cmd, qd_cmd = ag.physics_tick(base_in_rest)
         self._send(q_cmd, qd_cmd)
         ep['k_next'] = k + 1
         ep['ticks'] += 1
         self._timing(w0)
+
+    def _detections(self, ep, now):
+        """ArUco detections captured after the last policy step's newest one and available (processed) by now."""
+        out = [d for d in self.dets if d['t'] > ep['det_t'] and d['avail'] <= now + 1e-9]
+        if out:
+            ep['det_t'] = max(d['t'] for d in out)
+        ep['n_dets'] = len(out)
+        return out
 
     def _timing(self, w0):
         dt = (time.perf_counter() - w0) * 1000
@@ -372,7 +483,8 @@ class RlPolicyNode(Node):
             't_kill': None, 'drone_ref': s.drone_pos.clone(), 'log': [], 'gripper_cmd': None,
             'drone_start_base': [round(float(v), 4) for v in drone_b],
             'history_s': round(len(past[0]) * self.ck.step_dt, 1) if past is not None else None,
-            'max_track_err': 0.0, 'min_dist': math.inf, 'wall0': time.time()}
+            'max_track_err': 0.0, 'min_dist': math.inf, 'wall0': time.time(),
+            'images': [], 'det_t': s.time, 'n_dets': 0}
         s.drone_reference = ep['drone_ref']
         ag.observe(s, base_in_rest)
         self._act(ep, s)
@@ -420,7 +532,10 @@ class RlPolicyNode(Node):
         ep['log'].append({'t': s.time - ep['t0'], 'obs': ag.obs[0].tolist(), 'action': ag.last_action[0].tolist(),
                           'q': s.q[0].tolist(), 'q_cmd': ag.arm.q_cmd[0].tolist(), 'phase': ag.judge.phase,
                           'dist': ag.judge.dist, 'drone_pos': s.drone_pos[0].tolist(),
-                          'base_pos': s.base_pos[0].tolist(), 'base_quat': s.base_quat[0].tolist()})
+                          'base_pos': s.base_pos[0].tolist(), 'base_quat': s.base_quat[0].tolist(),
+                          'drone_truth': ag.truth[0, :8].tolist(), 'seen_isaac': ag.marker_visible,
+                          'n_dets': ep['n_dets'],
+                          'shadow': None if ag.shadow_out is None else ag.shadow_out[0].tolist()})
 
     def _end(self, reasons):
         ep, ag = self.episode, self.agent
@@ -437,7 +552,8 @@ class RlPolicyNode(Node):
                'tick_ms': {'mean': round(float(np.mean(ep['tick_ms'])), 2) if ep['tick_ms'] else None,
                            'p99': round(float(np.percentile(ep['tick_ms'], 99)), 2) if ep['tick_ms'] else None,
                            'max': round(float(np.max(ep['tick_ms'])), 2) if ep['tick_ms'] else None},
-               'wall_s': round(time.time() - ep['wall0'], 2), 'stats': dict(self.stats)}
+               'wall_s': round(time.time() - ep['wall0'], 2), 'stats': dict(self.stats),
+               'aruco': self._aruco_summary(ep['images'])}
         self.episode_pub.publish(String(data=json.dumps(res)))
         self.get_logger().info(f'episode {ep["index"]} end: {reasons} after {res["duration_s"]} s, judge '
                                f'{res["judge"]["phase"]}, min dist {res["min_dist"]} m, max tracking error '
@@ -448,9 +564,28 @@ class RlPolicyNode(Node):
             with open(d / 'episodes.jsonl', 'a') as f:
                 f.write(json.dumps(res) + '\n')
             rest = ep['rest']
-            torch.save({'result': res, 'log': ep['log'], 'terms': self.agent.term_names,
+            torch.save({'result': res, 'log': ep['log'], 'terms': self.agent.term_names, 'images': ep['images'],
                         'rest': {'pos': rest.pos.tolist(), 'yaw': rest.yaw}},   # base truth in the rest frame
                        d / f'episode_{ep["index"]:04d}_{self.base_level}_{self.drone_source}_seed{ep["seed"]}.pt')
+
+    @staticmethod
+    def _aruco_summary(images):
+        """Images of the episode, detected, Isaac view test passed, position error of e^B at the capture time [mm]."""
+        if not images:
+            return None
+        det = [r for r in images if r['detected']]
+        err = [1000 * float(np.linalg.norm(np.subtract(r['e_b'], r['true_e_b']))) for r in det if 'true_e_b' in r]
+        yaw = [abs(math.degrees(math.atan2(math.sin(2 * (r['yaw'] - r['true_yaw'])),
+                                           math.cos(2 * (r['yaw'] - r['true_yaw']))) / 2))
+               for r in det if 'true_yaw' in r]
+        return {'images': len(images), 'detected': len(det),
+                'isaac_seen': sum(bool(r.get('isaac_seen')) for r in images),
+                'e_b_err_mm': None if not err else {'median': round(float(np.median(err)), 2),
+                                                    'p90': round(float(np.percentile(err, 90)), 2),
+                                                    'max': round(float(np.max(err)), 2)},
+                'yaw_err_deg_median': None if not yaw else round(float(np.median(yaw)), 2),
+                'latency_ms_median': round(float(np.median([r['latency_ms'] for r in images])), 1),
+                'proc_ms_median': round(float(np.median([r['proc_ms'] for r in images])), 2)}
 
     # -- services ----------------------------------------------------------------------------------------------
     def _on_start(self, req, res):
@@ -470,11 +605,13 @@ class RlPolicyNode(Node):
         level = str(self.get_parameter('base_level').value)
         source = str(self.get_parameter('drone_source').value)
         why = why or self._check_inputs(level, source)
+        if not why and source == 'aruco' and not self.aruco:
+            why = f'drone_source aruco: no ArUco detector (no {self.camera_info_topic} yet, or no marker on the drone)'
         if why:
             res.success, res.message = False, why
             return res
         if (level, source) != (self.base_level, self.drone_source):
-            self.agent = Agent(self.ck, self.urdf, level, source, self.seed)
+            self.agent = self._agent(level, source)
             self.base_level, self.drone_source = level, source
             self.get_logger().info(f'inputs changed: base {level}, drone {source}')
         self.episode_seed = int(self.get_parameter('episode_seed').value)

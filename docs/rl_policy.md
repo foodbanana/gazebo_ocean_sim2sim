@@ -5,9 +5,9 @@ checkpoint) on the Gazebo ocean scene: WAM-V + RB10 + RH-P12-RN + wrist D456, SP
 evaluate the Isaac-trained policy under the Gazebo boat, arm and drone, and to tell grasp failures caused by
 uncertain base measurement apart from failures of the policy itself.
 
-Status: step 1 (offline port + parity check) and step 2 (ROS node, Gazebo wiring) done. The evaluation matrix with
-the model drone input is run for group A in calm water and two wave heights (section 7). Next: the ArUco drone input
-(camera image -> marker pose), then the full matrix.
+Status: offline port + parity check, ROS node and Gazebo wiring, and the ArUco drone input are done. The 3 x 2 matrix
+(base L2 / L1 / L1_truth x drone model / ArUco) is run for group A in calm water and at wave gain 0.3 (sections 7, 8).
+Next: the realistic-view checkpoint `v2_rvi_teacher`, groups B-D, the L2 input from the Gazebo IMU sensor.
 
 ## 1. What runs where
 
@@ -28,7 +28,7 @@ The actor input terms must be exactly the known v2 terms (`agent.TERMS`), in the
 example the `future` slot of older runs, or an image student) stops the start instead of giving the policy a wrong
 input.
 
-## 2. Inputs to compare (planned evaluation)
+## 2. Inputs compared
 
 | base input | meaning |
 |---|---|
@@ -39,7 +39,7 @@ input.
 | drone input | meaning |
 |---|---|
 | `model` | the Isaac measurement model (view, delay, noise, calibration, losses) on the Gazebo true state |
-| `aruco` | ArUco detections + solvePnP in the Gazebo wrist image, with their capture times |
+| `aruco` | ArUco detections + solvePnP in the Gazebo wrist image, with their capture times (`aruco.py`, section 8) |
 
 The 3 x 2 matrix uses the same seeds and drone positions (docs/drone_positions.md). If the policy fails with
 `L1_truth`, the cause is not base uncertainty.
@@ -141,6 +141,9 @@ Other parameters:
 | `base_level`, `drone_source` | L2, model | read again at each `/rl/start`: a change rebuilds the input models, no restart needed |
 | `kill_drone` | true | `/sim/drone_kill` when the judge confirms the grasp (Isaac: thrust cut) |
 | `test_action` | '' | plumbing checks instead of the actor: `zero` (arm still, gripper open) or `scripted` (steer onto the true grasp point, close) |
+| `aruco_shadow` | true | with `drone_source:=model`, also run the ArUco estimate and log it (not fed to the actor) |
+| `image_topic`, `camera_info_topic` | `/cam/wrist/color/image_raw`, `.../camera_info` | wrist color image for the ArUco input |
+| `drone_model` | `spry_plus_aruco` | drone model whose SDF gives the marker frame (`aruco_0_frame`) |
 | `log_dir` | '' | `episodes.jsonl` (one result per episode) and `episode_<n>_<base>_<drone>_seed<s>.pt` (per policy step: input, action, joints, commands, phase, distance, poses) |
 
 `/rl/start` is refused when there is no ground truth, the protective stop is on, the base history is shorter than
@@ -227,3 +230,64 @@ between base inputs would need many more episodes or the same wave phase per pla
 **Conclusion for t9 with the model drone input:** in group A, up to Isaac-big heave, the base input (L2, L1, L1_truth)
 makes no measurable difference: 89 of 90 grasps succeeded. The open questions are the real camera drone input (ArUco)
 and the placements outside the training box (groups B-D).
+
+## 8. ArUco drone input (`drone_source:=aruco`)
+
+### How it works
+
+`ocean_sim2sim_rl/aruco.py`, used by `rl_policy_node`. No ground truth goes into the policy input:
+
+1. Every wrist color image (`/cam/wrist/color/image_raw`, about 30 Hz, stamped with the physics step it shows):
+   OpenCV ArUco detector (`DICT_4X4_50`, default parameters) finds marker id 0.
+2. `solvePnP` (`SOLVEPNP_IPPE`) with the black corner rectangle of the bent sticker, 29.67 x 30.00 mm
+   ([`spry_plus.md`](spry_plus.md)), and the intrinsics of `camera_info`. This gives the marker pose in the camera.
+3. The joint angles of the image's stamp give the camera optical frame (`wrist_camera_color_optical_frame`) and the
+   TCP in the arm base frame (URDF forward kinematics). Marker in the body = `aruco_0_frame` of the drone SDF.
+4. e^B = grasp point (`grasp_offset` of the run) - TCP, e^T, drone yaw: as Isaac's `drone_estimate` defines them.
+5. A detection reaches the first policy step after it was processed (sim time; median latency 4-8 ms, 1-2 ms of it
+   processing). The 13 values: newest detection (valid 1, age), the last values held when none came (age grows),
+   rate = least-squares slope over the last 0.1 s (`measure.DroneEstimateAruco`).
+
+With `drone_source:=model` the same pipeline runs alongside (`aruco_shadow`). Each episode log keeps every image:
+detection, ArUco measurement, the true e^B and yaw at the capture time, and Isaac's view test.
+`scripts/drone_input_report.py` makes the tables below.
+
+### Detection against the truth (calm water, 43 episodes, images before the close)
+
+| marker depth | images | Isaac view test passed | ArUco detected | e^B error when detected (median / p90) |
+|---|---|---|---|---|
+| 0.22-0.30 m | 345 | 98 % | 97 % | 8.0 / 11.5 mm |
+| 0.17-0.22 m | 238 | 96 % | 95 % | 4.1 / 5.9 mm |
+| 0.13-0.17 m | 173 | 100 % | 78 % | 2.4 / 3.7 mm |
+| 0.10-0.13 m | 108 | 100 % | **23 %** | 1.8 / 2.6 mm |
+| < 0.10 m | 22 | 50 % | **0 %** | - |
+
+The detections are accurate. But in the last centimeters of the approach the marker moves to the lower part of the
+image, behind the gripper fingers, and the detector loses it. Isaac's view test (t9: `realistic` off) has no finger
+occlusion, so it calls the marker visible down to the camera's minimum depth.
+
+In the policy input, per policy step before the close (from the first valid measurement), the ArUco input differs
+from the true e^B by 10-14 mm (median) when fresh and by 20-29 mm when held. The model input differs by 25 mm when
+fresh: Isaac's measurement model has a 62 ms delay, the camera pipeline 4-8 ms plus up to one frame.
+
+### Matrix results (t9 `model_3398`, group A, placements 0-9, PX4 hover, same placements and seeds)
+
+| waves | drone input | L2 | L1 | L1_truth |
+|---|---|---|---|---|
+| calm | model | 10/10 | 10/10 | 10/10 |
+| calm | ArUco | 7/10 | 9/10 | 7/10 |
+| gain 0.3 | model | 10/10 | 9/10 | 10/10 |
+| gain 0.3 | ArUco | 6/10 | 6/10 | 7/10 |
+
+ArUco failures: 15 `drone_pushed_closing`, 2 `failed:slip`, 1 `drone_collision`. The gripper starts to close 2-4 cm
+from the grasp point (mean 25-32 mm; with the model input 8 mm), and the closing fingers push the drone away.
+
+Why it closes early (calm water logs): in 32 of 34 ArUco episodes the detections stopped before the close, at a true
+TCP distance of 34 mm (median), and the policy started to close right after (27 mm, median). With the model input the
+estimate never stopped before the close. In training the marker disappears only at the grasp point (below the view
+depth). The policy has learned "the marker is gone, so I am there", and closes when the fingers hide the marker.
+
+**Conclusion:** the base input makes no consistent difference with either drone input. What the policy lacks is the
+drone input of the real camera: the fingers hide the marker 3-4 cm before the grasp point, which t9 never saw in
+training. The realistic-view checkpoint `v2_rvi_teacher` (finger occlusion in the view test) addresses exactly
+this and runs on the same matrix when it is available.

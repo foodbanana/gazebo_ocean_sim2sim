@@ -41,8 +41,10 @@ DRONE_SOURCES = ('model', 'aruco')
 
 class Agent:
     def __init__(self, checkpoint, urdf, base_level='L2', drone_source='model', seed=0, base_params=None,
-                 drone_params=None):
-        """``base_params`` / ``drone_params``: overrides of the run's measurement parameters (checks only)."""
+                 drone_params=None, shadow_aruco=False):
+        """``base_params`` / ``drone_params``: overrides of the run's measurement parameters (checks only).
+        ``shadow_aruco``: with the model drone source, also run the ArUco estimate on the detections given to
+        :meth:`observe` (not fed to the actor; ``shadow_out``), to compare both on the same trajectory."""
         if base_level not in BASE_LEVELS:
             raise ValueError(f'base_level must be one of {BASE_LEVELS}: {base_level}')
         if drone_source not in DRONE_SOURCES:
@@ -77,6 +79,10 @@ class Agent:
             self.drone = measure.DroneEstimateModel(dp, self.step_dt, seed=self.seed * 2 + 2)
         else:
             self.drone = measure.DroneEstimateAruco(dp, self.step_dt)
+        self.shadow = (measure.DroneEstimateAruco(dp, self.step_dt) if shadow_aruco and drone_source == 'model'
+                       else None)
+        self.shadow_out = None
+        self.truth = None
         self.judge = Judge(ck.termination_params('grasp_success'))
         self.term = Terminations(ck, self.arm._ws_lo, self.arm._ws_hi)
         self.max_steps = int(round(ck.episode_length_s / self.step_dt))
@@ -93,6 +99,8 @@ class Agent:
             self.drone.reseed(s * 2 + 2)
         self.base.reset(base_past)
         self.drone.reset()
+        if self.shadow is not None:
+            self.shadow.reset()
         self.arm.reset(q, base_in_rest)
         self.grip.reset()
         self.judge.reset(gripper_angle)
@@ -107,12 +115,15 @@ class Agent:
         """Actor input (1, N) at the end of a step from the true state ``s`` (and the ArUco detections of the step for
         the "aruco" source). ``base_in_rest``: true base pose in the rest frame ((1, 3), (1, 4))."""
         first = self.first
+        view = measure.marker_view(s.camera_pos, s.camera_quat, s.drone_pos, s.drone_quat)
+        seen = bool(measure.marker_seen(view, self.drone.p)[0])
+        self.truth = drone_truth(s, self.judge, seen)      # also logged with the ArUco source
+        self.marker_px = float(2 * view[3][0])
+        self.marker_visible = seen
         if self.drone_source == 'model':
-            view = measure.marker_view(s.camera_pos, s.camera_quat, s.drone_pos, s.drone_quat)
-            seen = bool(measure.marker_seen(view, self.drone.p)[0])
-            d = self.drone.step(drone_truth(s, self.judge, seen), first)
-            self.marker_px = float(2 * view[3][0])
-            self.marker_visible = seen
+            d = self.drone.step(self.truth, first)
+            if self.shadow is not None:
+                self.shadow_out = self.shadow.step(detections or [], now, first)
         else:
             d = self.drone.step(detections or [], now, first)
         w_b = rot.quat_apply_inverse(s.base_quat, s.base_ang_vel)
