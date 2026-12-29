@@ -143,6 +143,14 @@ def launch(context, *args, **kwargs):
     if wrist and headless:
         raise RuntimeError('wrist_views:=true needs the GUI (headless:=False)')
 
+    # student camera: 128 x 96 RGB-D on the wrist for the image student (ocean_sim2sim_rl, docs/rl_policy.md)
+    student_cam = arg('student_camera').lower()
+    if student_cam not in ('true', 'false'):
+        raise RuntimeError(f"student_camera must be true or false: {arg('student_camera')}")
+    student_cam = student_cam == 'true'
+    if student_cam and arg('arm') != 'rb10':
+        raise RuntimeError('student_camera:=true: only the rb10 arm (D456 wrist camera) has the student camera')
+
     # arm preset; interface_config / bridge_config / xacro_args given on the command line win
     arm_xargs, iface_default, bridge_default = arm_preset(arg('arm'))
     interface_config = arg('interface_config') or iface_default
@@ -167,7 +175,9 @@ def launch(context, *args, **kwargs):
     # 1. one URDF for everything
     xacro_cmd = (['xacro', arg('xacro_file')] + arm_xargs + shlex.split(arg('xacro_args'))
                  + (['aux_views:=true', f"aux_views_rate:={arg('aux_views_rate')}"] if aux else [])
-                 + ([f'ground_truth_topic:={GROUND_TRUTH_GZ}'] if ground_truth else []))
+                 + ([f'ground_truth_topic:={GROUND_TRUTH_GZ}'] if ground_truth else [])
+                 + (['student_camera:=true', f"student_camera_rate:={arg('student_camera_rate')}"] if student_cam
+                    else []))
     urdf = subprocess.run(xacro_cmd, check=True, capture_output=True, text=True).stdout
     fd, urdf_path = tempfile.mkstemp(prefix='ocean_sim2sim_', suffix='.urdf')
     with os.fdopen(fd, 'w') as f:
@@ -298,6 +308,16 @@ def launch(context, *args, **kwargs):
                                               # PX4 air start: release the anchor when the rotor thrust holds the weight
                                               'px4_release_thrust': drone_mass * 9.81}])
     nodes = [cleanup, sim, rsp, spawner, interface, stop_on_interface_exit, sensor_bridge, scene_bridge, scene]
+    if student_cam:
+        nodes.append(Node(
+            package='ros_gz_bridge',
+            executable='parameter_bridge',
+            name='student_camera_bridge',
+            output='screen',
+            arguments=[f'/cam/wrist/student/{t}@sensor_msgs/msg/{m}[gz.msgs.{g}' for t, m, g in
+                       (('image', 'Image', 'Image'), ('depth_image', 'Image', 'Image'),
+                        ('camera_info', 'CameraInfo', 'CameraInfo'))],
+            parameters=[{'use_sim_time': True}]))
     if arg('drone_mode') == 'px4':
         drone_wind = arg('drone_wind').lower()
         if drone_wind not in ('true', 'false'):
@@ -440,6 +460,10 @@ def generate_launch_description():
         ('aux_views', '', 'operator views Side / Top in the GUI (empty = on with the GUI, off headless; not recorded). '
                           'docs/teleop.md'),
         ('aux_views_rate', '15', 'aux view camera rate [Hz]'),
+        ('student_camera', 'false', 'true: 128 x 96 RGB-D wrist camera of the image student (rb10; /cam/wrist/student/'
+                                    'image, depth_image, camera_info; ocean_sim2sim_rl docs/rl_policy.md)'),
+        ('student_camera_rate', '120', 'student camera rate [Hz]: 120 = a frame at every policy-node tick, the node takes '
+                                       'the one of its 30 Hz policy step (Isaac renders at every policy step)'),
         ('wrist_views', '', 'GUI panels Wrist camera (the camera image) and Policy view (rl_policy_node: marker '
                             'detection, grasp point from the marker, TCP, policy state; empty while no policy node runs). '
                             'Empty = on with the GUI, off headless. docs/rl_policy.md 5'),
