@@ -8,8 +8,9 @@ uncertain base measurement apart from failures of the policy itself.
 Status: offline port + parity check, ROS node and Gazebo wiring, and the ArUco drone input are done. The 3 x 2 matrix
 (base L2 / L1 / L1_truth x drone model / ArUco) is run for group A in calm water and at wave gain 0.3 (sections 7, 8).
 Drone hover sway (Isaac C1-C3 presets, section 9) and the start positions outside the training box (groups B-D,
-section 10) are run too, and the L2 base input from the Gazebo IMU sensor (`L2_imu`, `L2_deploy`, section 11). Next:
-the realistic-view checkpoint `v2_rvi_teacher`.
+section 10) are run too, and the L2 base input from the Gazebo IMU sensor (`L2_imu`, `L2_deploy`, section 11). The
+realistic-view teacher `v2_rvi_teacher` (section 13) and the image student `v2_rvii_augmd` (wrist RGB-D, section 14)
+run as well.
 
 ## 1. What runs where
 
@@ -27,8 +28,8 @@ drone_grasp_rl (branch `feat/grasp-task`):
 | `agent.py` | `ManagerBasedRLEnv.step` order | one episode: input (56) -> actor -> action -> 4 physics ticks -> judge -> next input |
 
 The actor input terms must be exactly the known v2 terms (`agent.TERMS`), in the run's order. Any other term (for
-example the `future` slot of older runs, or an image student) stops the start instead of giving the policy a wrong
-input.
+example the `future` slot of older teachers) stops the start instead of giving the policy a wrong input. Image
+students (drone_grasp_rl `StudentModel`) have their own modules (`student_policy.py`, `student_inputs.py`, section 14).
 
 ## 2. Inputs compared
 
@@ -57,6 +58,7 @@ The checkpoint is not part of this repository. Give the path of `model_<n>.pt`; 
 |---|---|---|
 | `drone_grasp_v2_rb10/2026-12-26_08-51-55_ft_t9_cont/model_3398.pt` | Stab-Yaw-NoFuture | teacher t9 + 400 iterations. Trained without gripper occlusion (`realistic` off) |
 | `server_copies/v2_rvi_teacher/model_2999.pt` | Stab-Yaw-NoFuture | teacher trained with the realistic view (`realistic: all`: finger occlusion, detection table); otherwise the same settings as t9 (env.yaml diff: only `realistic`, `num_envs`, paths). Section 13 |
+| `server_copies/v2_rvii_augmd/model_1499.pt` | Stab-Yaw-StudentF-NoFutTeacher-Aruco | image student (distillation, `StudentModel`): wrist RGB-D 128 x 96, predictor slot, grasp candidate tokens, GRU. Needs `student_camera:=true`. Section 14 |
 
 ## 4. Offline parity check
 
@@ -268,6 +270,8 @@ ros2 run ocean_sim2sim_rl rl_eval --n 10 --conditions L2:model,L1:model,L1_truth
 
 It writes one JSON line per episode (node result + condition + reset answer) and prints a table of successes and
 failure reasons per condition at the end. `--points x45_y+00_z70,...` uses named points instead of a group box.
+With several groups (`--groups A,B,C,D`) placement i draws from group i mod 4, and all conditions of a placement get the
+same drone position (before 2026-12-29 the scene's own turn taking gave them different groups and points).
 
 ## 7. Results: t9 `model_3398`, group A, PX4 hover, model drone input (2026-12-28)
 
@@ -665,3 +669,131 @@ B, C, D, A), the same 8 points at each wave gain (one sim launch per gain):
 - `x55_y+00_z105` is grasped with waves 0.3 / 0.5: the boat heave brings the grasp point under the filter box top.
 - The A corner stops: the TCP reaches 1.5 cm at 0.87 s, runs 2-3 cm past the grasp point while the fingers close and
   hits the drone (450 N).
+
+## 14. Image student `v2_rvii_augmd` (wrist RGB-D, 2026-12-29)
+
+drone_grasp_rl's student (Isaac 62.8 % on its realistic-view grid, the best policy so far; `server_copies/
+v2_rvii_augmd/parity/README.md` there) reads the wrist camera image besides the teacher's measurements. The node runs
+it with the same teacher terms (section 1) plus:
+
+| group | shape | built by (`student_inputs.py`, ported from drone_grasp_rl) |
+|---|---|---|
+| `student` | 93 | the teacher's 56 inputs with the predictor slot (predicted base pose at 6 future times + drone held flag, 37) after `base` |
+| `student_history` | 15 x 37 | last 0.5 s of drone 13, base 14, TCP 3, TCP target 3, actions 4; the first step fills all rows (Isaac Lab `CircularBuffer`) |
+| `student_future` | 48 | predictor slot e(tau), tau = 0, 0.1, ..., 1.5 s (`future.py` `predicted_future`: online AR(20) of the measured base channels, drone point held in the rest frame) |
+| `student_image` | 4 x 96 x 128 | wrist RGB / 255 and depth / 1.5 m (0 outside 0.29 - 1.5 m), `student_obs.wrist_rgbd` |
+| `student_memory` | 9 x 7 | grasp candidates on the drone waist: error, fixed and current quality (quality network `grasp_quality_v2.pt`), place (`memory.py`, `quality.py`) |
+
+The network is drone_grasp_rl's own `StudentModel` (`rl/models.py`, `rl/student_models.py`, copied unchanged with
+`mdp/predictor.py` and the quality network into `ocean_sim2sim_rl/isaac_rl/` by `scripts/import_isaac_rl.py`), built
+from the run's `agent.yaml` as RSL-RL builds it; it needs `rsl-rl-lib` 5.5.1 and `tensordict` 0.15.6 in the venv
+(README). Deterministic (the mean), GRU state reset at each episode start, about 1.3 ms per step on the CPU.
+
+### Running it
+
+```bash
+# terminal 1: the scene with the student camera (128 x 96 RGB-D on the wrist, section "Camera" below)
+ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py ground_truth:=true arm_command:=stream drone_motion:=static \
+    student_camera:=true
+# terminal 2: the node takes the student checkpoint like a teacher's
+ros2 run ocean_sim2sim_rl rl_policy_node --ros-args -p checkpoint:=<runs>/v2_rvii_augmd/model_1499.pt \
+    -p base_level:=L2_deploy -p drone_source:=aruco
+```
+
+Keys, `rl_eval` and the inputs (`base_level`, `drone_source`) are the same as for the teachers. Without student
+camera frames the start is refused with the reason. With the GUI a third panel **Student input** shows what the
+network gets (`/rl/student_view`: RGB | depth, near = bright, black = no valid depth, 4x enlarged).
+
+Per policy step the node takes the student frame of its tick: the newest with a stamp up to the tick, waiting up to
+`image_wait` (0.5 s wall) for one no older than `image_tolerance` (9 ms); a step that has to take an older one counts
+as `late` in the episode result (`image`: frames, late, age mean / max).
+
+The predictor's 8 s history at an episode start: Isaac fills it with the commanded base motion of the past 8 s plus
+the episode's measurement noise (warm start, simulation only). Here it is the real Gazebo past
+(`student_inputs.predictor_history`): the true base poses in the new rest frame plus the same noise for L1 / L2, the
+IMU estimates for `L2_imu` / `L2_deploy`, as a predictor that runs all the time on the robot would have it.
+
+### Checks
+
+- Network (`scripts/check_student_parity.py`, drone_grasp_rl's parity dump: 4 episodes, the five recorded input
+  groups): actions within 0.22 of 5e-4 x the channel's size (Isaac GPU with TF32 against float32 on the CPU: about
+  1e-4 relative on every channel, 2.5e-3 on the gripper channel of size 25), GRU state within 8.5e-6, the gripper
+  close decision never changes.
+- Inputs (`scripts/check_student_inputs.py`): from the dump's teacher columns and predictor output, `student`,
+  `student_history`, `student_future` are rebuilt exactly, `student_memory` within 4.3e-7, `student_image` within
+  6e-8 from the raw renders. The predictor slot against drone_grasp_rl's own `predicted_future` (run with stand-ins for
+  the Isaac Lab managers) on synthetic base motion with marker losses: identical in five settings (stabilize on / off,
+  hold / cv, L1 / L2, l2_imu on / off). Its warm-start history is not in the dump, so the dump cannot check it.
+
+### Camera (`student_camera:=true`)
+
+An `rgbd_camera` on the wrist color optical frame, rendered directly at 128 x 96 as Isaac's `TiledCamera` (same
+lens: fx = fy = 77.28; clip 0.01 - 20 m; depth = distance to the image plane, +inf on no hit), checked against the
+ground truth (calm, drone hovering in view):
+
+- Depth: drone pixels back-projected with the image-plane reading all lie inside the drone's z bounds (the euclidean
+  reading: 80 %); at the projected marker centre 0.2601 m against the true 0.2608 m.
+- Principal point: Gazebo reads `<cx>` / `<cy>` with the image corner at 0, OpenCV and Isaac with the first pixel
+  centre at 0. The 640 x 480 color camera renders the true marker corners 0.50 / 0.51 px left / up of their OpenCV
+  projection with its own camera_info. The student camera therefore gets cx 65.14, cy 48.65 (Isaac 64.64 / 48.15 +
+  0.5); its render then lines up with the 640 render averaged over 5 x 5 blocks within 0.04 / 0.16 px (with 64.64 /
+  48.15: -0.47 / -0.40). The color camera keeps the factory values (0.5 px = 1.3 mrad, 0.6 mm at 0.5 m).
+- Timing: Isaac renders at every 30 Hz policy step. A 30 Hz Gazebo camera drifts against the steps (frames 0 - 33 ms
+  old), so it runs at 120 Hz (`student_camera_rate`): Gazebo updates a sensor at the first physics step past its
+  period, the stamps are 4.2 - 8.3 ms apart, and the frame of a policy step is 4.2 - 8.3 ms old (mean about 6 ms;
+  late 0 in all episodes below). Real-time factor 1.0 at 120 Hz as at 30 Hz (calm, headless).
+- The scene itself is not Isaac's (lighting, sky, water, materials): the visual gap is what this camera cannot close.
+
+### Results
+
+PX4 static hover, no wind, `rl_eval --n 8 --groups A,B,C,D` (placement i from group i mod 4: the same 8 drone positions
+as the wave table of section 13 for B, C, D; two other A draws), both conditions at the same positions, one sim
+launch per wave gain (headless):
+
+| point (group) | calm, `L2_deploy` + ArUco | calm, `L1` + model | gain 0.3, `L2_deploy` + ArUco | gain 0.3, `L1` + model | rvi_teacher (section 13, `L2_deploy` + ArUco, 8 runs) |
+|---|---|---|---|---|---|
+| A (0.53, 0.18, 0.80) | success | success | success | success | (other A draws: 4 / 8, 3 / 8) |
+| `x70_y+00_z95` (B) | success | success | success | success | 7 / 8 |
+| `x55_y+00_z105` (C, above the filter box) | `failed:missed` | `failed:missed` | success | success | 3 / 8 (only with waves 0.3 / 0.5) |
+| `x55_y-30_z75` (D, marker not seen at the start) | success | success | success | success | 4 / 8 |
+| A (0.59, -0.01, 0.78) | success | success | success | success | |
+| `x55_y-20_z85` (B) | success | success | success | success | 5 / 8 |
+| `x55_y+00_z108` (C, above the filter box) | `failed:missed` | `time_out` | `failed:missed` | `failed:missed` | 0 / 8 |
+| `x80_y+00_z75` (D, in front of the gripper, not seen) | success | success | success | success | 0 / 8 (`time_out`) |
+| **total** | 6/8 | 6/8 | 7/8 | 7/8 | |
+
+- Inside or near the training box (A, B, D) all 24 episodes succeed, with either drone input; only the two C points
+  above the filter box fail, as with the teacher: the close command comes with the grasp point still 4 - 10 cm above
+  the TCP. `x55_y+00_z105` again only with waves,
+  where the heave brings the point under the box top.
+- `x80_y+00_z75` (drone in front of the gripper, the marker not in the view at the start): the teacher never found it
+  (no search there, section 13); the student approaches it directly with both drone inputs, close command after
+  1.2 - 1.9 s at 1.3 - 1.7 cm from the grasp point.
+- A first run with the old `rl_eval` (the two conditions of a placement got different points, so only per point):
+  B 8/8, A 8/8, C 3/8 (gain 0.3: 1 success, 1 `failed:slip`, 1 `drone_pushed_closing`), D `x55_y-30_z75` and
+  `x80_y+00_z75` 4/4, `x95_y+00_z75` (outside the box) 0/2 (`drone_pushed_closing`), `x110_y+00_z75` (out of reach)
+  0/2 (`time_out`).
+- The pull after the grip is there too: the gripped drone moves 9 - 55 cm in the confirmation (teacher 25 - 36 cm in
+  the same scene).
+- Timing (32 episodes): the frame of a policy step 6.1 ms old on average, at most 8.33 ms, never late (4038 frames);
+  input building + network 9 ms per step on average (p99 at most 23 ms, wall); missed ticks 0.
+
+Isaac 62.8 % is on its realistic-view grid with sea states and drone motion; these 8 points in calm water and gain 0.3
+show the behaviour, not a rate.
+
+Teachers on this branch: the teacher path is unchanged (`check_rl_offline.py` with t9: ALL PASS). In Gazebo,
+`v2_rvi_teacher`, `L2_deploy` + ArUco, calm, group A placements 0-9, one launch each: main 6/10, this branch 6/10, this
+branch with `student_camera:=true` 8/10 (section 13: 9/10). The same placement changes its outcome from run to run
+(`drone_pushed_closing` at 0.081 - 0.19 m against the 0.08 m limit, `propeller_strike`, `protective_stop`), so 10
+episodes do not separate the three.
+
+### Limits
+
+- The predictor history at the start is the real past (above), Isaac's is the commanded motion: the first 8 s of an
+  Isaac episode see a predictor that already knows the motion, here it knows the measured past.
+- The image is 4 - 8 ms old at the policy step (Isaac 0 ms).
+- The visual gap: Gazebo's lighting, materials, water and sky are not Isaac's (the drone and marker models are the
+  same files). The student succeeds at every reachable point in the box with this view, so the gap does not stop it
+  here; it was not measured further (no randomized lighting / textures).
+- Real robot: the inputs are the deployable ones (`L2_deploy`, ArUco, the wrist D456 color and depth at 128 x 96);
+  the real D456 depth (noise, holes, the color-depth registration) is not modelled: Gazebo's depth is exact.

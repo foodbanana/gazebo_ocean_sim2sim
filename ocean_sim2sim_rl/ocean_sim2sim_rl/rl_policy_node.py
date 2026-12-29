@@ -1110,6 +1110,10 @@ def main():
         ex.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except Exception:                 # noqa: BLE001
+        if rclpy.ok():
+            raise
+        # SIGTERM shut the context down while the executor was building its wait set (RCLError): a normal stop
     finally:
         if node is not None:
             if node.key_reader is not None:
