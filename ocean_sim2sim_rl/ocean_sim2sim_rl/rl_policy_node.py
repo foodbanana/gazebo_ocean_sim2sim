@@ -21,11 +21,18 @@ marker -> solvePnP -> drone pose, with the joints at the image's capture time; o
 reaches the policy step after it was processed (sim time). With the model source the ArUco estimate runs alongside
 (aruco_shadow) and is logged, so both can be compared on the same trajectory.
 
+Image student checkpoints (drone_grasp_rl DistillationRunner, StudentModel): the scene needs student_camera:=true
+(128 x 96 RGB-D, /cam/wrist/student/image + depth_image). Each policy step takes the frame of its tick (the newest
+with a stamp up to the tick, waiting up to image_wait [s wall] for one no older than image_tolerance [s]), and the
+student's predictor gets the last 8 s of the base before the episode (ocean_sim2sim_rl.student_inputs).
+
 Topics in:  /robot_description, /joint_state_broadcaster/joint_states, /sim/boat_ground_truth,
             /sim/drone_ground_truth, /sim/robot_contacts (drone contact forces), /protective_stop,
-            /cam/wrist/color/image_raw + camera_info (ArUco), /base/imu (base levels L2_imu / L2_deploy:
+            /cam/wrist/color/image_raw + camera_info (ArUco), /cam/wrist/student/image + depth_image (image
+            student), /base/imu (base levels L2_imu / L2_deploy:
             ocean_sim2sim_rl.base_imu), /drone/px4/state (hover target for drone_pushed)
-Topics out: /joint_command, /gripper/command, /rl/status (JSON per policy step), /rl/episode (JSON per episode)
+Topics out: /joint_command, /gripper/command, /rl/status (JSON per policy step), /rl/episode (JSON per episode),
+            /rl/wrist_view (policy view), /rl/student_view (image student: its RGB-D input, while subscribed)
 Services:   /rl/start (std_srvs/Trigger): start an episode at the next tick (after /sim/reset of the scene);
             /rl/stop: end it. The drone is switched off by /sim/drone_kill when the judge confirms the grasp.
 """
@@ -55,7 +62,7 @@ from ocean_sim2sim_interface.keys import KeyReader
 from ocean_sim2sim_interface.kinematics import Chain
 from sensor_msgs.msg import CameraInfo, Image, Imu
 
-from . import measure, push_reference, rot, wrist_view
+from . import measure, push_reference, rot, student_inputs, wrist_view
 from .aruco import ArucoDrone, corner_rectangle_check
 from .base_imu import ImuBaseEstimator, fixed_transform
 from .agent import BASE_LEVELS, DRONE_SOURCES, Agent, default_joint_pos
@@ -151,6 +158,12 @@ class RlPolicyNode(Node):
         self.view_rate = float(p('wrist_view_rate', 15.0).value)
         self.view_width = int(p('wrist_view_width', 640).value)
         self.view_t = 0.0
+        # image student (checkpoint of a StudentModel run): wrist RGB-D frames of the student camera
+        self.st_image_topic = str(p('student_image_topic', '/cam/wrist/student/image').value)
+        self.st_depth_topic = str(p('student_depth_topic', '/cam/wrist/student/depth_image').value)
+        self.image_wait = float(p('image_wait', 0.5).value)            # [s wall] wait for the frame of a policy step
+        self.image_tol = float(p('image_tolerance', 0.009).value)      # [s] frame older than this: wait / late
+        self.st_view_t = 0.0
         self.drone_model = str(p('drone_model', 'spry_plus_aruco').value)
         # boat IMU estimate (base levels L2_imu / L2_deploy; runs all the time, logged with every level)
         self.imu_topic = str(p('imu_topic', '/base/imu').value)
@@ -177,6 +190,9 @@ class RlPolicyNode(Node):
             raise RuntimeError(why)
         self.ck = Checkpoint(ck_path)
         self.get_logger().info(self.ck.summary())
+        self.is_student = self.ck.kind == 'student'
+        self.st_rgb, self.st_depth = {}, {}                  # stamp -> frame, until both parts arrived
+        self.st_frames = deque(maxlen=120)                   # (stamp ns, rgb (H, W, 3) uint8, depth (H, W) float32)
         self.arm_cfg = self.ck.action_cfg('arm_action')
         self.joints = list(self.arm_cfg['joint_names'])
         self.tick_ns = int(round(self.ck.physics_dt * NS))
@@ -198,7 +214,8 @@ class RlPolicyNode(Node):
         self.drone_gt = deque(maxlen=480)
         self.contacts = deque(maxlen=480)
         self.pending = deque()
-        self.base_hist = deque(maxlen=int(60.0 / self.ck.physics_dt))   # (ns, link0 pos, yaw) per tick
+        self.base_hist = deque(maxlen=int(60.0 / self.ck.physics_dt))   # (ns, link0 pos, yaw, quat) per tick
+        self.imu_hist = deque(maxlen=int(60.0 / self.ck.physics_dt))    # (ns, heave, yaw, roll, pitch) per tick
         self.protective_stop = False
         self.start_req = False
         self.stop_req = False
@@ -218,6 +235,11 @@ class RlPolicyNode(Node):
         self.create_subscription(String, '/drone/px4/state', self._on_px4_state, 10)
         self.create_subscription(Image, self.image_topic, self._on_image, 5)
         self.create_subscription(Imu, self.imu_topic, self._on_imu, 200)
+        self.st_view_pub = None
+        if self.is_student:
+            self.create_subscription(Image, self.st_image_topic, lambda m: self._on_student(m, self.st_rgb), 20)
+            self.create_subscription(Image, self.st_depth_topic, lambda m: self._on_student(m, self.st_depth), 20)
+            self.st_view_pub = self.create_publisher(Image, '/rl/student_view', 2) if self.view_rate > 0 else None
         self.cmd_pub = self.create_publisher(JointState, '/joint_command', 100)
         self.grip_pub = self.create_publisher(Float64, '/gripper/command', 10)
         self.status_pub = self.create_publisher(String, '/rl/status', 100)
@@ -369,6 +391,59 @@ class RlPolicyNode(Node):
         st = msg.header.stamp
         a, w = msg.linear_acceleration, msg.angular_velocity
         self.imu_buf.append((st.sec * NS + st.nanosec, (w.x, w.y, w.z), (a.x, a.y, a.z)))
+
+    # -- image student frames ----------------------------------------------------------------------------------
+    def _on_student(self, msg, store):
+        """Student camera color / depth part; a frame is complete when both parts of a stamp arrived."""
+        ns = stamp_ns(msg.header.stamp)
+        if msg.encoding == '32FC1':
+            a = np.frombuffer(msg.data, dtype=np.float32).reshape(msg.height, msg.step // 4)[:, :msg.width].copy()
+        else:
+            a = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.step)[:, :msg.width * 3]
+            a = a.reshape(msg.height, msg.width, 3)
+            a = a[:, :, ::-1].copy() if msg.encoding == 'bgr8' else a.copy()
+        store[ns] = a
+        if ns in self.st_rgb and ns in self.st_depth:
+            self.st_frames.append((ns, self.st_rgb.pop(ns), self.st_depth.pop(ns)))
+            for d in (self.st_rgb, self.st_depth):         # parts that never got their pair
+                for t in [t for t in d if t < ns]:
+                    del d[t]
+            self._process()
+
+    def _frame_ready(self, ns):
+        """A student frame no older than image_tolerance at tick ns is there."""
+        return any(ns - int(self.image_tol * NS) <= t <= ns + self.tick_ns // 4 for t, _, _ in reversed(self.st_frames))
+
+    def _needs_frame(self, ns):
+        """Tick ns is a policy step of the image student (an episode start or a step in it)."""
+        if not self.is_student:
+            return False
+        if self.episode is None:
+            return self.start_req
+        ep = self.episode
+        return round((ns - ep['ns0']) / self.tick_ns) // self.decimation > ep['policy_steps']
+
+    def _student_frame(self, ns):
+        """(image (4, H, W), age [s]) of the newest frame with a stamp up to tick ns, or (None, None)."""
+        for t, rgb, depth in reversed(self.st_frames):
+            if t <= ns + self.tick_ns // 4:
+                return student_inputs.rgbd_image(rgb, depth), (ns - t) / NS
+        return None, None
+
+    def _publish_student_view(self, header, img):
+        """/rl/student_view: the student's input as it sees it, RGB | depth (0 = invalid, black), 4x up."""
+        if (self.st_view_pub is None or self.st_view_pub.get_subscription_count() == 0
+                or time.monotonic() - self.st_view_t < 1.0 / self.view_rate):
+            return
+        self.st_view_t = time.monotonic()
+        x = img.numpy()
+        rgb = (x[:3].transpose(1, 2, 0) * 255).astype(np.uint8)
+        d = x[3]
+        dv = np.where(d > 0, 255 - (d * 255).clip(0, 255), 0).astype(np.uint8)    # near = bright
+        out = np.concatenate([rgb, np.repeat(dv[..., None], 3, -1)], axis=1).repeat(4, 0).repeat(4, 1)
+        out = np.ascontiguousarray(out)
+        self.st_view_pub.publish(Image(header=header, height=out.shape[0], width=out.shape[1], encoding='rgb8',
+                                       is_bigendian=0, step=out.shape[1] * 3, data=out.tobytes()))
 
     def _feed_imu(self, ns):
         """IMU samples up to the tick into the estimator (it runs all the time, the filters stay settled)."""
@@ -563,6 +638,9 @@ class RlPolicyNode(Node):
                 boat = boat or next((m for t, m in reversed(self.boat_gt) if t <= ns), None)
                 drone = drone or next((m for t, m in reversed(self.drone_gt) if t <= ns), None)
                 self.stats['gt_late'] += 1
+            if (self._needs_frame(ns) and not self._frame_ready(ns)
+                    and time.monotonic() - t_wall < self.image_wait):
+                return                # the student camera frame of this policy step is not there yet: wait
             self.pending.popleft()
             if boat is None or drone is None:
                 self.stats['gt_missing'] += 1
@@ -611,8 +689,11 @@ class RlPolicyNode(Node):
         self.stats['ticks'] += 1
         base = self._base(boat)
         base_pos, base_quat = base[0], base[1]
-        self.base_hist.append((ns, base_pos, base[4]))
+        self.base_hist.append((ns, base_pos, base[4], base_quat))
         self._feed_imu(ns)
+        if self.imu_est is not None and self.imu_est.t is not None:
+            o = self.imu_est.output()
+            self.imu_hist.append((ns, float(o['heave']), float(o['yaw']), float(o['roll']), float(o['pitch'])))
         if self.start_req and self.episode is None:
             self.start_req = False
             self._begin(ns, js, base, drone)
@@ -638,6 +719,7 @@ class RlPolicyNode(Node):
         if k < ep['k_next']:
             return                                   # an old tick (out of order)
         if k // self.decimation > ep['policy_steps']:
+            w1 = time.perf_counter()
             ep['policy_steps'] = k // self.decimation
             s = self._state(ns, js, base, drone)
             s.drone_reference = self._drone_reference(ep, s)
@@ -655,13 +737,50 @@ class RlPolicyNode(Node):
             if done:
                 self._end(reasons)
                 return
-            ag.observe(s, base_in_rest, self._detections(ep, s.time), s.time, base_imu=self._imu_input())
+            img = self._image_input(ep, ns, js)
+            if self.is_student and img is None:
+                self._end(['no_image'])
+                return
+            ag.observe(s, base_in_rest, self._detections(ep, s.time), s.time, base_imu=self._imu_input(), image=img)
             self._act(ep, s)
+            ep['policy_ms'].append((time.perf_counter() - w1) * 1000)
         q_cmd, qd_cmd = ag.physics_tick(base_in_rest)
         self._send(q_cmd, qd_cmd)
         ep['k_next'] = k + 1
         ep['ticks'] += 1
         self._timing(w0)
+
+    def _image_input(self, ep, ns, js):
+        """The image student's RGB-D input of the policy step at tick ns (None: not a student, or no frame)."""
+        if not self.is_student:
+            return None
+        img, age = self._student_frame(ns)
+        if img is None:
+            return None
+        ep['img_age'].append(age)
+        ep['img_late'] += age > self.image_tol
+        self._publish_student_view(js.header, img)
+        return img
+
+    def _predictor_past(self, ns, rest):
+        """Image student: (poses (L, 7), imu (L, 4) or None) of the predictor history at an episode start: one per
+        policy step ending base_lag before tick ns, the true base pose in the rest frame and the IMU estimate (older
+        than the record: its oldest sample)."""
+        ag = self.agent
+        n, stride = ag.predictor_length, self.decimation
+        lag = round(ag.predictor_lag / self.ck.physics_dt)
+        rows = list(self.base_hist)[::-1][lag::stride][:n][::-1]
+        rows = [rows[0]] * (n - len(rows)) + rows
+        poses = []
+        for _, p, _, q in rows:
+            t, qr = rest.relative(p, q)
+            poses.append(torch.cat([t, qr], dim=-1)[0])
+        imu = None
+        if ag.base.imu_level and self.imu_hist:
+            by_ns = {r[0]: r[1:] for r in self.imu_hist}
+            first = self.imu_hist[0][1:]
+            imu = torch.tensor([by_ns.get(r[0], first) for r in rows], dtype=torch.float32)
+        return torch.stack(poses), imu
 
     def _detections(self, ep, now):
         """ArUco detections captured after the last policy step's newest one and available (processed) by now."""
@@ -689,12 +808,13 @@ class RlPolicyNode(Node):
             rows = list(self.base_hist)[::-1][::stride][:n][::-1]       # one per policy step, ending now
             if rows:
                 vals = []
-                for _, p, y in rows:
+                for _, p, y, _q in rows:
                     t = rest.R.T @ (p - rest.pos)
                     vals.append((t[2], math.atan2(math.sin(y - rest.yaw), math.cos(y - rest.yaw))))
                 past = torch.tensor(vals, dtype=torch.float32).T
         seed = self.episode_seed if self.episode_seed >= 0 else self.seed + 1000 * self.episodes_done
-        ag.reset(s.q, s.gripper_angle, base_in_rest, past, seed=seed)
+        pred_poses, pred_imu = self._predictor_past(ns, rest) if self.is_student else (None, None)
+        ag.reset(s.q, s.gripper_angle, base_in_rest, past, seed=seed, pred_poses=pred_poses, pred_imu=pred_imu)
         drone_b = rot.quat_apply_inverse(s.base_quat, s.drone_pos - s.base_pos)[0]
         self.episode = ep = {
             'index': self.episodes_done, 'seed': seed, 't0': s.time, 'ns0': ns, 'k_next': 0, 'policy_steps': 0,
@@ -708,9 +828,14 @@ class RlPolicyNode(Node):
                                  rot.quat_apply_inverse(s.base_quat, ag.judge.grasp_point_w(s) - s.base_pos)[0]],
             'history_s': round(len(past[0]) * self.ck.step_dt, 1) if past is not None else None,
             'max_track_err': 0.0, 'min_dist': math.inf, 'wall0': time.time(),
-            'images': [], 'det_t': s.time, 'n_dets': 0}
+            'images': [], 'det_t': s.time, 'n_dets': 0, 'img_age': [], 'img_late': 0, 'policy_ms': []}
         s.drone_reference = self._drone_reference(ep, s)
-        ag.observe(s, base_in_rest, base_imu=self._imu_input())
+        img = self._image_input(ep, ns, js)
+        if self.is_student and img is None:
+            self.episode = None
+            self.get_logger().error('episode not started: no student camera frame (student_camera:=true?)')
+            return
+        ag.observe(s, base_in_rest, base_imu=self._imu_input(), image=img)
         self._act(ep, s)
         q_cmd, qd_cmd = ag.physics_tick(base_in_rest)
         self._send(q_cmd, qd_cmd)
@@ -768,6 +893,9 @@ class RlPolicyNode(Node):
                           'n_dets': ep['n_dets'], 'contact_N': s.drone_contact_N,
                           'drone_refs': {k: v[0].tolist() for k, v in ep['ref_now'].items()},
                           'shadow': None if ag.shadow_out is None else ag.shadow_out[0].tolist(),
+                          'student': None if ag.student is None else {
+                              'img_age_ms': round(ep['img_age'][-1] * 1000, 2) if ep['img_age'] else None,
+                              'future': ag.student.future[0].tolist()},
                           'imu': None if self.imu_est is None else {k: (float(v) if np.isscalar(v) else
                                                                         [float(x) for x in v])
                                                                     for k, v in self.imu_est.output().items()
@@ -786,6 +914,9 @@ class RlPolicyNode(Node):
                'grasp_start_base': ep['grasp_start_base'], 'in_train_box': ep['in_train_box'],
                'max_track_err_deg': round(math.degrees(ep['max_track_err']), 3), 'killed': ep['killed'],
                'ticks': ep['ticks'], 'missed_ticks': ep['missed'],
+               'policy_step_ms': {'mean': round(float(np.mean(ep['policy_ms'])), 2) if ep['policy_ms'] else None,
+                                  'p99': round(float(np.percentile(ep['policy_ms'], 99)), 2) if ep['policy_ms']
+                                  else None},
                'tick_ms': {'mean': round(float(np.mean(ep['tick_ms'])), 2) if ep['tick_ms'] else None,
                            'p99': round(float(np.percentile(ep['tick_ms'], 99)), 2) if ep['tick_ms'] else None,
                            'max': round(float(np.max(ep['tick_ms'])), 2) if ep['tick_ms'] else None},
@@ -794,7 +925,13 @@ class RlPolicyNode(Node):
                'push_reference': ep['pref'].mode if ep['pref'] is not None else None,
                'push_offset_max': {k2: round(v, 4) for k2, v in ep['push'].items()},
                'touched': bool(ep['pref'] is not None and ep['pref'].touched),
-               'sticks_moved_closing': ep['sticks_moved_closing']}
+               'sticks_moved_closing': ep['sticks_moved_closing'],
+               'policy': self.ck.kind}
+        if self.is_student:
+            ages = np.asarray(ep['img_age']) * 1000
+            res['image'] = {'frames': len(ages), 'late': ep['img_late'], 'tolerance_ms': self.image_tol * 1000,
+                            'age_ms': None if not len(ages) else {'mean': round(float(ages.mean()), 2),
+                                                                  'max': round(float(ages.max()), 2)}}
         self.episode_pub.publish(String(data=json.dumps(res)))
         self.last_result = res
         if self.key_reader is not None and self.key_reader.old is not None:
@@ -881,6 +1018,9 @@ class RlPolicyNode(Node):
             elif not self.imu_est.ready:
                 why = (f'base_level {level}: IMU estimate settling ({self.imu_est.t - self.imu_est.t0:.0f} of '
                        f'{self.imu_est.warmup:.0f} s)')
+        if not why and self.is_student and not self.st_frames:
+            why = (f'image student: no student camera frames on {self.st_image_topic} + {self.st_depth_topic} '
+                   '(launch the scene with student_camera:=true)')
         if not why and source == 'aruco' and not self.aruco:
             why = f'drone_source aruco: no ArUco detector (no {self.camera_info_topic} yet, or no marker on the drone)'
         if why:
@@ -935,7 +1075,9 @@ class RlPolicyNode(Node):
     def _info(self):
         r = self.last_result
         lines = ['[STATE]',
-                 f'  checkpoint {self.ck.run_name}/{self.ck.path.name}',
+                 f'  checkpoint {self.ck.run_name}/{self.ck.path.name} ({self.ck.kind})',
+                 *(['  student camera: ' + (f'{len(self.st_frames)} recent frames' if self.st_frames else
+                                            'no frames (student_camera:=true?)')] if self.is_student else []),
                  f'  next start: base {self.get_parameter("base_level").value}, drone '
                  f'{self.get_parameter("drone_source").value}',
                  '  episode: ' + ('running' if self.episode is not None else 'none'),

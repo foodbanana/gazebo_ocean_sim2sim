@@ -1,8 +1,9 @@
-"""drone_grasp_rl v2 checkpoint (RSL-RL 5.5 ``OnPolicyRunner``) and the run's settings (``params/env.yaml``).
+"""drone_grasp_rl v2 checkpoint (RSL-RL 5.5) and the run's settings (``params/env.yaml``).
 
-Checkpoint: ``model_<n>.pt`` with ``actor_state_dict`` = ``MLPModel`` (``obs_normalizer`` empirical mean / std,
-``mlp`` Linear-ELU-...-Linear, Gaussian ``distribution.std_param``). The policy runs deterministically (the mean),
-as drone_grasp_rl's evaluation (``scripts/eval_v2.py``: ``runner.get_inference_policy``).
+Checkpoint: ``model_<n>.pt`` of a teacher (``OnPolicyRunner``: ``actor_state_dict`` = ``MLPModel``, ``obs_normalizer``
+empirical mean / std, ``mlp`` Linear-ELU-...-Linear, Gaussian ``distribution.std_param``) or of an image student
+(``DistillationRunner``: ``student_state_dict`` = drone_grasp_rl's ``StudentModel``, :mod:`.student_policy`). The
+policy runs deterministically (the mean), as drone_grasp_rl's evaluation (``runner.get_inference_policy``).
 
 Settings: the run folder ``<run>/params/env.yaml`` (written by Isaac Lab at the start of training) has the observation
 terms in order, the action, judge and termination parameters; a term's ``params`` only list what the task overrides
@@ -75,14 +76,21 @@ class Checkpoint:
         self.env = load_yaml(run / 'params' / 'env.yaml')
         self.agent = load_yaml(run / 'params' / 'agent.yaml')
         ck = torch.load(self.path, map_location='cpu', weights_only=False)
+        self.iteration = ck.get('iter')
+        self.run_name = run.name
+        from .student_policy import StudentActor, is_student_run      # noqa: PLC0415  (student_policy imports this)
+        if is_student_run(self.agent):
+            self.kind, self.actor = 'student', None
+            hist = (self.env['observations']['student_history'].get('drone') or {}).get('history_length')
+            self.student = StudentActor(self.agent, ck['student_state_dict'], history_steps=hist)
+            return
+        self.kind, self.student = 'teacher', None
         actor_cfg = self.agent.get('actor', {})
         if actor_cfg.get('class_name', 'MLPModel') != 'MLPModel':
             raise ValueError(f'actor {actor_cfg.get("class_name")} not supported (MLPModel teachers only)')
         if self.agent.get('obs_groups', {}).get('actor') not in (['policy'], ('policy',)):
             raise ValueError(f'actor reads {self.agent.get("obs_groups")}; only the "policy" group is supported')
         self.actor = Actor(ck['actor_state_dict'], actor_cfg.get('activation', 'elu')).eval()
-        self.iteration = ck.get('iter')
-        self.run_name = run.name
 
     # -- run settings --
     def policy_terms(self):
@@ -122,6 +130,8 @@ class Checkpoint:
 
     def summary(self):
         names = [k for k, _ in self.policy_terms()]
-        return (f'{self.run_name}/{self.path.name} (iteration {self.iteration}): actor {self.actor.num_obs} -> '
-                f'{self.actor.num_actions}, terms {names}, policy {1 / self.step_dt:.0f} Hz, '
-                f'physics {1 / self.physics_dt:.0f} Hz, episode {self.episode_length_s:.0f} s')
+        net = (f'actor {self.actor.num_obs} -> {self.actor.num_actions}, terms {names}' if self.kind == 'teacher' else
+               f'image student {dict(self.student.shapes)} -> {self.student.num_actions} (GRU), teacher terms '
+               f'{names}')
+        return (f'{self.run_name}/{self.path.name} (iteration {self.iteration}): {net}, policy {1 / self.step_dt:.0f} '
+                f'Hz, physics {1 / self.physics_dt:.0f} Hz, episode {self.episode_length_s:.0f} s')

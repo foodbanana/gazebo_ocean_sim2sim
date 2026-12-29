@@ -9,12 +9,16 @@ The Isaac env step (ManagerBasedRLEnv.step) in this order, which the caller driv
 
 Only the actor input terms of drone_grasp_rl v2 teachers are known (:data:`TERMS`); a checkpoint with another term
 fails at the start instead of feeding the policy a wrong input.
+
+Image student runs (:mod:`.student_policy`): the same teacher terms (the ``policy`` group of the run), plus the
+student's groups built from them, the base channels and the wrist RGB-D image (:mod:`.student_inputs`); the network
+keeps a GRU state over the episode.
 """
 import math
 
 import torch
 
-from . import measure, rot
+from . import measure, rot, student_inputs
 from .control import GripperClose, TcpIncrement
 from .episode import APPROACH, Judge, State, Terminations, drone_truth
 
@@ -60,7 +64,7 @@ class Agent:
             if v.get('delay_max_lag', 0):
                 raise ValueError(f'actor input term {k}: observation delay not supported')
         size = sum(TERMS[k] for k in names)
-        if size != ck.actor.num_obs:
+        if ck.kind == 'teacher' and size != ck.actor.num_obs:
             raise ValueError(f'actor input terms {names} give {size} values, the actor takes {ck.actor.num_obs}')
         self.term_names = names
         params = dict(self.terms)
@@ -83,15 +87,32 @@ class Agent:
                        else None)
         self.shadow_out = None
         self.truth = None
+        self.student = None
+        if ck.kind == 'student':
+            self.student = student_inputs.StudentInputs(ck.env, self.step_dt, arm_cfg['stabilize'], TERM_FUNCS,
+                                                        ck.student.shapes)
+        self.groups = None
         self.judge = Judge(ck.termination_params('grasp_success'))
         self.term = Terminations(ck, self.arm._ws_lo, self.arm._ws_hi)
         self.max_steps = int(round(ck.episode_length_s / self.step_dt))
         self.episode = -1
 
     # -- episode -------------------------------------------------------------------------------------------------
-    def reset(self, q, gripper_angle, base_in_rest, base_past=None, seed=None):
+    @property
+    def predictor_length(self):
+        """Image student: policy steps of the predictor history :meth:`reset` takes (``pred_poses``), else 0."""
+        return self.student.predictor.history_length if self.student is not None else 0
+
+    @property
+    def predictor_lag(self):
+        """[s] Age of the predictor history's newest sample (future.py base_lag)."""
+        return float(self.student.predictor.p['base_lag']) if self.student is not None else 0.0
+
+    def reset(self, q, gripper_angle, base_in_rest, base_past=None, seed=None, pred_poses=None, pred_imu=None):
         """New episode: measured arm joints (1, J), gripper angle, base pose in the rest frame ((1, 3), (1, 4)), the
-        L2 heave / yaw history (see :class:`.measure.BaseMeasurement`)."""
+        L2 heave / yaw history (see :class:`.measure.BaseMeasurement`). Image student: the true base poses in the rest
+        frame and the IMU estimates of the last :attr:`predictor_length` policy steps for the predictor's history
+        (:func:`.student_inputs.predictor_history`; None = the rest pose)."""
         self.episode += 1
         s = self.seed + 1000 * self.episode if seed is None else int(seed)
         self.base.reseed(s * 2 + 1)
@@ -105,16 +126,23 @@ class Agent:
         self.grip.reset()
         self.judge.reset(gripper_angle)
         self.term.reset()
+        if self.student is not None:
+            hist = (None if pred_poses is None else
+                    student_inputs.predictor_history(self.base, pred_poses, pred_imu))
+            self.student.reset(hist)
+            self.ck.student.reset()
+            self.groups = None
         self.last_action = torch.zeros(1, 4)
         self.step_count = 0
         self.first = True
         self.done, self.reasons = False, []
 
     # -- end of a step: actor input --------------------------------------------------------------------------------
-    def observe(self, s: State, base_in_rest, detections=None, now=None, base_imu=None):
+    def observe(self, s: State, base_in_rest, detections=None, now=None, base_imu=None, image=None):
         """Actor input (1, N) at the end of a step from the true state ``s`` (and the ArUco detections of the step for
         the "aruco" source). ``base_in_rest``: true base pose in the rest frame ((1, 3), (1, 4)); ``base_imu``: the IMU
-        estimate for the base levels L2_imu / L2_deploy."""
+        estimate for the base levels L2_imu / L2_deploy; ``image``: the image student's wrist RGB-D input (4, H, W)
+        of the step (:func:`.student_inputs.rgbd_image`). The student's groups go to ``self.groups``."""
         first = self.first
         view = measure.marker_view(s.camera_pos, s.camera_quat, s.drone_pos, s.drone_quat)
         seen = bool(measure.marker_seen(view, self.drone.p)[0])
@@ -141,13 +169,22 @@ class Agent:
         self.first = False
         self.obs = torch.cat([parts[k].float().reshape(1, -1) for k in self.term_names], dim=-1)
         self.parts = parts
+        if self.student is not None:
+            if image is None:
+                raise ValueError('the image student needs the wrist RGB-D image of the step')
+            self.groups = self.student.step(parts, student_inputs.base_channels(self.base, base_imu), image)
         return self.obs
 
     # -- policy step -----------------------------------------------------------------------------------------------
     def act(self, s: State, action=None):
         """Actor output for the last :meth:`observe` (or the given raw ``action`` (1, 4), checks), processed: arm
         target and IK, gripper latch. Returns (raw action (1, 4), gripper target [rad])."""
-        a = self.ck.actor(self.obs) if action is None else torch.as_tensor(action, dtype=torch.float32).reshape(1, 4)
+        if action is not None:
+            a = torch.as_tensor(action, dtype=torch.float32).reshape(1, 4)
+        elif self.student is not None:
+            a = self.ck.student.step(self.groups).reshape(1, 4)
+        else:
+            a = self.ck.actor(self.obs)
         hubs_b = None
         if self.arm._hubs is not None:
             h = self.arm._hubs.shape[0]

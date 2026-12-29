@@ -73,6 +73,10 @@ python3 -m venv --system-site-packages .venv && touch .venv/COLCON_IGNORE
 #   (or from a local openpi clone / your fork: .venv/bin/python -m pip install -e <openpi>/packages/openpi-client)
 # RL policy node (ocean_sim2sim_rl, docs/rl_policy.md): CPU torch
 .venv/bin/python -m pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+# image student checkpoints (StudentModel, docs/rl_policy.md 14): RSL-RL + tensordict without their dependencies (they
+# would replace numpy 1.26 by 2.x under the ROS packages), then only what their imports need
+.venv/bin/python -m pip install --no-deps rsl-rl-lib==5.5.1 tensordict==0.15.6
+.venv/bin/python -m pip install "numpy==1.26.4" cloudpickle pyvers tensorboard GitPython
 
 # build with the venv active and colcon run by the venv Python, so the Python entry points use the venv interpreter
 # (a plain `colcon build` writes #!/usr/bin/python3 into ament_python entry points: no torch there)
@@ -128,7 +132,9 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `prop_spin` | `true` | `px4` only: props turn for show (Isaac Sim rule). `false`: props held still |
 | `aux_views` | (empty = on with the GUI) | operator views `Side view` / `Top view` docked in the GUI (cameras on the robot base, Isaac Sim aux viewports; not recorded). `false` = off ([`docs/teleop.md`](docs/teleop.md)) |
 | `aux_views_rate` | `15` | aux view camera rate [Hz] |
-| `wrist_views` | (empty = on with the GUI) | `Wrist camera` (the wrist color image) and `Policy view` (rl_policy_node `/rl/wrist_view`: ArUco marker detection, grasp point from the marker, TCP, policy state) docked in the GUI. `false` = off ([`docs/rl_policy.md`](docs/rl_policy.md) 5) |
+| `wrist_views` | (empty = on with the GUI) | `Wrist camera` (the wrist color image) and `Policy view` (rl_policy_node `/rl/wrist_view`: ArUco marker detection, grasp point from the marker, TCP, policy state) docked in the GUI; with `student_camera:=true` also `Student input` (the image student's RGB-D input). `false` = off ([`docs/rl_policy.md`](docs/rl_policy.md) 5) |
+| `student_camera` | `false` | `true`: 128 x 96 RGB-D wrist camera of the image student (rb10; `/cam/wrist/student/image`, `depth_image`), as Isaac's student camera ([`docs/rl_policy.md`](docs/rl_policy.md) 14) |
+| `student_camera_rate` | `120` | its rate [Hz]: a frame at every 120 Hz policy-node tick |
 | `px4_dir` | `~/PX4-Autopilot` | PX4-Autopilot v1.16.0 directory (built with `make px4_sitl_default none`) |
 | `keys` | `true` | keys in the launch terminal: `r` reset (stops a running RL policy first), `k` drone motors off, `i` scene state, `h` help; only with a keyboard ([`docs/rl_policy.md`](docs/rl_policy.md) 5) |
 | `arm` | `rb10` | arm preset: `rb10` (RB10-1300E + mount v2 + RH-P12-RN + D456, [`docs/rb10.md`](docs/rb10.md)) or `ur5` (UR5 + RH-P12-RN + D435i); sets the arm xacro args, `interface_config`, `bridge_config` and the default `drone` |
@@ -324,7 +330,7 @@ Without the devices: `ros2 run ocean_sim2sim_teleop check_xr_teleop.py` (scripte
 | `ocean_sim2sim_policy` | openpi policy client (port of the Isaac Sim client: observation pairing, action chunks at 60 Hz, safety limits), fake server, offline test |
 | `ocean_sim2sim_recording` | boat motion recordings for the ship motion predictor: `record_run.py` (one run in one command), `arm_motion_node.py` (fixed / scripted capture-like arm motion), `bag_to_table.py` (exact 100 Hz table), `e2_sign_check.py` |
 | `ocean_sim2sim_follow` | drone follows the boat by the deck AprilTag (sim only): drone camera (`camera.py`), boat Kalman filter (`tagfilter.py`), follow logic (`follow.py`), `tag_follow_node.py` (pupil-apriltags -> PX4 setpoints), `follow_eval.py`, `check_follow.py` |
-| `ocean_sim2sim_rl` | drone_grasp_rl v2 RL grasp policies (Isaac Lab / RSL-RL checkpoints): `rl_policy_node` (120 Hz joint stream, 30 Hz policy), `rl_eval` (evaluation matrix: same placements and seeds per input condition), ArUco drone input from the wrist image (`aruco.py`), L2 base input from the boat IMU alone (`base_imu.py`, deployable), drone_pushed reference for a PX4 drone (`push_reference.py`: PX4 response model, `scripts/px4_track_fit.py`), operator keys (`s` start, `x` stop; scene terminal `r` reset, `k` motors off), the drone flown by the transmitter (`drone_motion:=rc`), the Isaac task's input, action, judge and terminations ported line by line, `scripts/check_rl_offline.py` (parity with drone_grasp_rl itself), `scripts/base_input_error.py`, `scripts/base_imu_check.py`, `scripts/drone_input_report.py`, `scripts/import_isaac_rl.py` ([`docs/rl_policy.md`](docs/rl_policy.md)) |
+| `ocean_sim2sim_rl` | drone_grasp_rl v2 RL grasp policies (Isaac Lab / RSL-RL checkpoints): `rl_policy_node` (120 Hz joint stream, 30 Hz policy), `rl_eval` (evaluation matrix: same placements and seeds per input condition), ArUco drone input from the wrist image (`aruco.py`), L2 base input from the boat IMU alone (`base_imu.py`, deployable), drone_pushed reference for a PX4 drone (`push_reference.py`: PX4 response model, `scripts/px4_track_fit.py`), image student checkpoints (drone_grasp_rl `StudentModel`: wrist RGB-D, predictor slot, grasp candidate tokens; `student_policy.py`, `student_inputs.py`, `scripts/check_student_parity.py`, `scripts/check_student_inputs.py`), operator keys (`s` start, `x` stop; scene terminal `r` reset, `k` motors off), the drone flown by the transmitter (`drone_motion:=rc`), the Isaac task's input, action, judge and terminations ported line by line, `scripts/check_rl_offline.py` (parity with drone_grasp_rl itself), `scripts/base_input_error.py`, `scripts/base_imu_check.py`, `scripts/drone_input_report.py`, `scripts/import_isaac_rl.py` ([`docs/rl_policy.md`](docs/rl_policy.md)) |
 | `ocean_sim2sim_teleop` | PICO VR arm teleop node (port of the Isaac Sim `xr_teleop_node`: One Euro filter, differential IK from `/robot_description`, controller buttons), episode recorder `record_toggle.py`, `plot_bag_imu.py`, headset-less test |
 
 ### Boat with an arm

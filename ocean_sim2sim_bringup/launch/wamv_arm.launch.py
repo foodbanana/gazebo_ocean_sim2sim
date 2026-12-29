@@ -200,6 +200,7 @@ def launch(context, *args, **kwargs):
             'wind_gust': arg('wind_gust'),
             'aux_views': str(aux),
             'wrist_views': str(wrist),
+            'student_view': str(wrist and student_cam),
         }.items())
 
     # 3. robot description
@@ -294,7 +295,8 @@ def launch(context, *args, **kwargs):
                   + ([f'{GROUND_TRUTH_GZ}@nav_msgs/msg/Odometry[gz.msgs.Odometry',
                       f'{DRONE_GROUND_TRUTH_GZ}@nav_msgs/msg/Odometry[gz.msgs.Odometry'] if ground_truth else [])
                   # policy view of rl_policy_node (ROS -> Gazebo GUI panel)
-                  + (['/rl/wrist_view@sensor_msgs/msg/Image]gz.msgs.Image'] if wrist else []),
+                  + (['/rl/wrist_view@sensor_msgs/msg/Image]gz.msgs.Image'] if wrist else [])
+                  + (['/rl/student_view@sensor_msgs/msg/Image]gz.msgs.Image'] if wrist and student_cam else []),
         remappings=[('/model/wamv/odometry', '/sim/boat_odometry'), (imu_gz, '/base/imu')],
         parameters=[{'use_sim_time': True}])
     scene = Node(

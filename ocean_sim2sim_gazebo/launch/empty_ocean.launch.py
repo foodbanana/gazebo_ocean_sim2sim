@@ -42,10 +42,11 @@ def launch(context, *args, **kwargs):
     tmp_dirs = []
     aux = flag('aux_views')
     wrist = flag('wrist_views')
+    student = flag('student_view')
     waves = {'gain': arg('wave_gain'), 'period': arg('wave_period'), 'direction': arg('wave_direction')}
     wind = {'speed': arg('wind_speed'), 'direction': arg('wind_direction'), 'gust': arg('wind_gust')}
-    if any(waves.values()) or any(wind.values()) or aux or wrist:
-        world_name = _world_copy(world_name, waves, aux, tmp_dirs, wind, wrist)
+    if any(waves.values()) or any(wind.values()) or aux or wrist or student:
+        world_name = _world_copy(world_name, waves, aux, tmp_dirs, wind, wrist, student)
     sim_mode = arg('sim_mode')
     robot_urdf = arg('urdf')
     # The boat is always spawned at the world origin.
@@ -99,6 +100,8 @@ AUX_VIEW_PANELS = _image_panels((('Side view', '/aux_view/side'), ('Top view', '
 # wrist camera as the sensor gives it (the arm's camera <topic>), and the policy view of rl_policy_node (ROS
 # /rl/wrist_view, bridged to Gazebo by wamv_arm.launch.py; empty while no policy node runs)
 WRIST_VIEW_PANELS = _image_panels((('Wrist camera', '/cam/wrist/color/image_raw'), ('Policy view', '/rl/wrist_view')))
+# the image student's input as rl_policy_node feeds it (ROS /rl/student_view: RGB | depth, bridged like the policy view)
+STUDENT_VIEW_PANELS = _image_panels((('Student input', '/rl/student_view'),))
 
 
 # vrx::USVWind elements set by the wind launch arguments (docs/waves.md, wind):
@@ -127,13 +130,14 @@ def _set_wind(sdf, src, wind):
     return sdf
 
 
-def _world_copy(world_name, waves, aux_views, tmp_dirs, wind=None, wrist_views=False):
+def _world_copy(world_name, waves, aux_views, tmp_dirs, wind=None, wrist_views=False, student_view=False):
     """Copy of the world with other VRX wavefield gain / period / direction (waves: key -> value string, empty = keep;
     the vrx::PublisherPlugin message on
     /vrx/wavefield/parameters; the boat buoyancy and the wave visual both read it, docs/waves.md), other USVWind values
     (wind: speed / direction / gust -> value string, empty = keep; WIND_ELEMENTS) and / or the GUI
     panels of the operator views (aux_views: ImageDisplay of /aux_view/side and /aux_view/top, cameras from
-    aux_views.xacro, docs/teleop.md) and of the wrist views (wrist_views: WRIST_VIEW_PANELS). Same file name (= world name, used in the topic names) in a temporary folder,
+    aux_views.xacro, docs/teleop.md), of the wrist views (wrist_views: WRIST_VIEW_PANELS) and of the image
+    student's input (student_view: STUDENT_VIEW_PANELS). Same file name (= world name, used in the topic names) in a temporary folder,
     removed on shutdown."""
     src = world_name + '.sdf'
     if not os.path.isabs(src):
@@ -149,7 +153,8 @@ def _world_copy(world_name, waves, aux_views, tmp_dirs, wind=None, wrist_views=F
         if n != 1:
             raise RuntimeError(f'{src}: wavefield parameter "{key}" found {n} times (expected 1)')
     sdf = _set_wind(sdf, src, wind)
-    panels = (AUX_VIEW_PANELS if aux_views else '') + (WRIST_VIEW_PANELS if wrist_views else '')
+    panels = ((AUX_VIEW_PANELS if aux_views else '') + (WRIST_VIEW_PANELS if wrist_views else '')
+              + (STUDENT_VIEW_PANELS if student_view else ''))
     if panels:
         if sdf.count('</gui>') != 1:
             raise RuntimeError(f'{src}: no single <gui> block for the image panels')
@@ -206,6 +211,8 @@ def generate_launch_description():
         ('aux_views', 'False', 'True: GUI panels Side view / Top view (cameras: urdf xacro arg aux_views:=true)'),
         ('wrist_views', 'False', 'True: GUI panels Wrist camera (/cam/wrist/color/image_raw) and Policy view '
                                  '(/rl/wrist_view of rl_policy_node, bridged from ROS)'),
+        ('student_view', 'False', 'True: GUI panel Student input (/rl/student_view of rl_policy_node with an image '
+                                  'student: its RGB | depth input, bridged from ROS)'),
     ]
     return LaunchDescription(
         [DeclareLaunchArgument(n, default_value=d, description=desc)

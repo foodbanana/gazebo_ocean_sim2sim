@@ -86,7 +86,8 @@ class StudentActor:
 
 
 def load_student(path):
-    """(StudentActor, env cfg, agent cfg, checkpoint dict) of ``.../<run>/model_<n>.pt``."""
+    """(StudentActor, env cfg, agent cfg, checkpoint dict) of ``.../<run>/model_<n>.pt`` (checks; the node uses
+    :class:`.policy.Checkpoint`)."""
     path = Path(path).expanduser().resolve()
     run = path.parent
     agent = load_yaml(run / 'params' / 'agent.yaml')
