@@ -650,6 +650,7 @@ B, C, D, A), the same 8 points at each wave gain (one sim launch per gain):
 | A (0.46, 0.19, 0.75), box corner | `protective_stop` | `protective_stop` | success | success |
 | **total** | 3/8 | 2/8 | 6/8 | 4/8 |
 
+- Second run, same points (gain 0 / 0.15 / 0.3 / 0.5): 2 / 4 / 3 / 2 of 8. Both runs together, without the two points no run reached (`x55_y+00_z108`, `x80_y+00_z75`): 5 / 6 / 9 / 6 of 12. Per point over the 8 runs: `x70_y+00_z95` 7, `x55_y-20_z85` 5, `x55_y-30_z75` 4, A (0.51, -0.15) 4, `x55_y+00_z105` 3 (only with waves 0.3 / 0.5), A corner 2 (both at gain 0.3; 0 of 4 at gains 0 and 0.15).
 - No trend with the wave gain up to 0.3 (Isaac big): the same point changes its outcome from run to run (the A corner
   point succeeded in the first calm run). 8 episodes per gain only show the behaviour, not a rate.
 - The policy searches when the marker is not seen: at `x55_y-30_z75` the arm swings for 1.5-1.7 s (4.3 s at gain 0.5)
