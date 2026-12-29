@@ -632,3 +632,29 @@ Calm water, PX4 static hover, group A placements 0-9, same placements and seeds 
   Isaac, collisions of this policy also double in the ideal view (11.9 -> 24.5 % of the episodes).
 - The pull after the grip (section 10) is there too: the gripped drone moves 13-35 cm in the 1 s confirmation, the TCP
   from x 0.46-0.52 to 0.32-0.38 m and up 5-14 cm (base frame).
+
+### Wave strength and points outside the box (GUI run, 2026-12-29)
+
+`L2_deploy` + ArUco, PX4 static hover, `rl_eval --n 8 --groups A,B,C,D` (the scene takes the groups in the order
+B, C, D, A), the same 8 points at each wave gain (one sim launch per gain):
+
+| point (group) | gain 0 | 0.15 | 0.3 | 0.5 |
+|---|---|---|---|---|
+| `x70_y+00_z95` (B) | success | success | success | success |
+| `x55_y+00_z105` (C, above the filter box) | missed | missed | success | success |
+| `x55_y-30_z75` (D, not seen at the start) | success | `propeller_strike` | success | `drone_pushed_closing` |
+| A (0.51, -0.15, 0.77) | `drone_pushed_closing` | success | success | `drone_pushed_closing` |
+| `x55_y-20_z85` (B) | success | `failed:slip` | success | success |
+| `x55_y+00_z108` (C) | missed | missed | missed | missed |
+| `x80_y+00_z75` (D, in front of the gripper) | `time_out` | `time_out` | `time_out` | `time_out` |
+| A (0.46, 0.19, 0.75), box corner | `protective_stop` | `protective_stop` | success | success |
+| **total** | 3/8 | 2/8 | 6/8 | 4/8 |
+
+- No trend with the wave gain up to 0.3 (Isaac big): the same point changes its outcome from run to run (the A corner
+  point succeeded in the first calm run). 8 episodes per gain only show the behaviour, not a rate.
+- The policy searches when the marker is not seen: at `x55_y-30_z75` the arm swings for 1.5-1.7 s (4.3 s at gain 0.5)
+  until the first detection, then approaches (t9 drifted down without a measurement, section 10). Not at
+  `x80_y+00_z75` (in front, behind the gripper in the view).
+- `x55_y+00_z105` is grasped with waves 0.3 / 0.5: the boat heave brings the grasp point under the filter box top.
+- The A corner stops: the TCP reaches 1.5 cm at 0.87 s, runs 2-3 cm past the grasp point while the fingers close and
+  hits the drone (450 N).
