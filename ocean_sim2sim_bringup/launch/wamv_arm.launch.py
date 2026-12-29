@@ -135,6 +135,13 @@ def launch(context, *args, **kwargs):
     aux = (not headless) if aux == '' else aux == 'true'
     if aux and headless:
         raise RuntimeError('aux_views:=true needs the GUI (headless:=False)')
+    # wrist views: GUI panels Wrist camera + Policy view (rl_policy_node /rl/wrist_view, bridged below)
+    wrist = arg('wrist_views').lower()
+    if wrist not in ('', 'true', 'false'):
+        raise RuntimeError(f"wrist_views must be true, false or empty (= on with the GUI): {arg('wrist_views')}")
+    wrist = (not headless) if wrist == '' else wrist == 'true'
+    if wrist and headless:
+        raise RuntimeError('wrist_views:=true needs the GUI (headless:=False)')
 
     # arm preset; interface_config / bridge_config / xacro_args given on the command line win
     arm_xargs, iface_default, bridge_default = arm_preset(arg('arm'))
@@ -182,6 +189,7 @@ def launch(context, *args, **kwargs):
             'wind_direction': arg('wind_direction'),
             'wind_gust': arg('wind_gust'),
             'aux_views': str(aux),
+            'wrist_views': str(wrist),
         }.items())
 
     # 3. robot description
@@ -274,7 +282,9 @@ def launch(context, *args, **kwargs):
                    # boat IMU (stock VRX WAM-V IMU: pose, 100 Hz, noise) -> /base/imu (Isaac Sim moving-base topic)
                    f'{imu_gz}@sensor_msgs/msg/Imu[gz.msgs.IMU']
                   + ([f'{GROUND_TRUTH_GZ}@nav_msgs/msg/Odometry[gz.msgs.Odometry',
-                      f'{DRONE_GROUND_TRUTH_GZ}@nav_msgs/msg/Odometry[gz.msgs.Odometry'] if ground_truth else []),
+                      f'{DRONE_GROUND_TRUTH_GZ}@nav_msgs/msg/Odometry[gz.msgs.Odometry'] if ground_truth else [])
+                  # policy view of rl_policy_node (ROS -> Gazebo GUI panel)
+                  + (['/rl/wrist_view@sensor_msgs/msg/Image]gz.msgs.Image'] if wrist else []),
         remappings=[('/model/wamv/odometry', '/sim/boat_odometry'), (imu_gz, '/base/imu')],
         parameters=[{'use_sim_time': True}])
     scene = Node(
@@ -430,6 +440,9 @@ def generate_launch_description():
         ('aux_views', '', 'operator views Side / Top in the GUI (empty = on with the GUI, off headless; not recorded). '
                           'docs/teleop.md'),
         ('aux_views_rate', '15', 'aux view camera rate [Hz]'),
+        ('wrist_views', '', 'GUI panels Wrist camera (the camera image) and Policy view (rl_policy_node: marker '
+                            'detection, grasp point from the marker, TCP, policy state; empty while no policy node runs). '
+                            'Empty = on with the GUI, off headless. docs/rl_policy.md 5'),
         ('px4_dir', '~/PX4-Autopilot', 'PX4-Autopilot v1.16.0 directory (built: make px4_sitl_default none)'),
         ('keys', 'true', 'keys in this terminal: r reset (stops a running RL policy first), k drone motors off, i scene '
                          'state, h help (only when the terminal is a keyboard). The policy keys are in the rl_policy_node '

@@ -128,6 +128,7 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py wave_gain:=0.18 headless:=t
 | `prop_spin` | `true` | `px4` only: props turn for show (Isaac Sim rule). `false`: props held still |
 | `aux_views` | (empty = on with the GUI) | operator views `Side view` / `Top view` docked in the GUI (cameras on the robot base, Isaac Sim aux viewports; not recorded). `false` = off ([`docs/teleop.md`](docs/teleop.md)) |
 | `aux_views_rate` | `15` | aux view camera rate [Hz] |
+| `wrist_views` | (empty = on with the GUI) | `Wrist camera` (the wrist color image) and `Policy view` (rl_policy_node `/rl/wrist_view`: ArUco marker detection, grasp point from the marker, TCP, policy state) docked in the GUI. `false` = off ([`docs/rl_policy.md`](docs/rl_policy.md) 5) |
 | `px4_dir` | `~/PX4-Autopilot` | PX4-Autopilot v1.16.0 directory (built with `make px4_sitl_default none`) |
 | `keys` | `true` | keys in the launch terminal: `r` reset (stops a running RL policy first), `k` drone motors off, `i` scene state, `h` help; only with a keyboard ([`docs/rl_policy.md`](docs/rl_policy.md) 5) |
 | `arm` | `rb10` | arm preset: `rb10` (RB10-1300E + mount v2 + RH-P12-RN + D456, [`docs/rb10.md`](docs/rb10.md)) or `ur5` (UR5 + RH-P12-RN + D435i); sets the arm xacro args, `interface_config`, `bridge_config` and the default `drone` |

@@ -55,7 +55,7 @@ from ocean_sim2sim_interface.keys import KeyReader
 from ocean_sim2sim_interface.kinematics import Chain
 from sensor_msgs.msg import CameraInfo, Image, Imu
 
-from . import measure, push_reference, rot
+from . import measure, push_reference, rot, wrist_view
 from .aruco import ArucoDrone, corner_rectangle_check
 from .base_imu import ImuBaseEstimator, fixed_transform
 from .agent import BASE_LEVELS, DRONE_SOURCES, Agent, default_joint_pos
@@ -146,6 +146,11 @@ class RlPolicyNode(Node):
         self.aruco_shadow = bool(p('aruco_shadow', True).value)
         self.image_topic = str(p('image_topic', '/cam/wrist/color/image_raw').value)
         self.camera_info_topic = str(p('camera_info_topic', '/cam/wrist/color/camera_info').value)
+        # policy view for watching (/rl/wrist_view, wrist_view.py; GUI panel "Policy view"): drawn and published only
+        # while something subscribes, at most wrist_view_rate [Hz wall] (0 = off)
+        self.view_rate = float(p('wrist_view_rate', 15.0).value)
+        self.view_width = int(p('wrist_view_width', 640).value)
+        self.view_t = 0.0
         self.drone_model = str(p('drone_model', 'spry_plus_aruco').value)
         # boat IMU estimate (base levels L2_imu / L2_deploy; runs all the time, logged with every level)
         self.imu_topic = str(p('imu_topic', '/base/imu').value)
@@ -217,6 +222,7 @@ class RlPolicyNode(Node):
         self.grip_pub = self.create_publisher(Float64, '/gripper/command', 10)
         self.status_pub = self.create_publisher(String, '/rl/status', 100)
         self.episode_pub = self.create_publisher(String, '/rl/episode', latched)
+        self.view_pub = self.create_publisher(Image, '/rl/wrist_view', 2) if self.view_rate > 0 else None
         self.create_service(Trigger, '/rl/start', self._on_start)
         self.create_service(Trigger, '/rl/stop', self._on_stop)
         self.key_q = queue.SimpleQueue()
@@ -416,6 +422,48 @@ class RlPolicyNode(Node):
         ep = self.episode
         if ep is not None:
             ep['images'].append(self._image_record(ns, q, corners, m, (avail - ns) / 1e6, ms))
+        if (self.view_pub is not None and self.view_pub.get_subscription_count() > 0
+                and time.monotonic() - self.view_t >= 1.0 / self.view_rate):
+            self.view_t = time.monotonic()
+            self._publish_view(msg.header, img, ns, q, corners, m)
+
+    def _publish_view(self, header, img, ns, q, corners, m):
+        """The policy view (wrist_view.render): marker, grasp point from the marker, TCP, state lines."""
+        a = self.aruco
+        T = a.marker_in_camera(corners)[0] if corners is not None else None
+        T_cam_base = np.linalg.inv(a._pose(a.cam, q))
+        tcp_cam = (T_cam_base @ np.append(a._pose(a.tcp, q)[:3, 3], 1.0))[:3]
+        grasp_cam = (T @ a.T_marker_body @ np.append(a.grasp_offset, 1.0))[:3] if T is not None else None
+        out = wrist_view.render(img, a.K, a.dist, self.view_width, corners, T, grasp_cam, tcp_cam,
+                                self._view_lines(ns, corners, m))
+        self.view_pub.publish(Image(header=header, height=out.shape[0], width=out.shape[1], encoding='rgb8',
+                                    is_bigendian=0, step=out.shape[1] * 3, data=out.tobytes()))
+
+    def _view_lines(self, ns, corners, m):
+        V = wrist_view
+        ep, lines = self.episode, []
+        if ep is not None:
+            t = float(ep['log'][-1]['t']) if ep['log'] else 0.0
+            lines.append((f'policy RUNNING  episode {ep["index"]}  {PHASE_NAMES[self.agent.judge.phase]}  {t:.1f} s',
+                          V.GREEN))
+        else:
+            r = self.last_result
+            last = f'  (last: {",".join(r["reasons"])})' if r else ''
+            lines.append((f'policy waiting: s in the policy terminal starts{last}', V.WHITE))
+        lines.append(('drone input: ArUco from this camera' if self.drone_source == 'aruco'
+                      else 'drone input: model (true state + noise), not this camera', V.CYAN))
+        if m is not None:
+            lines.append((f'marker DETECTED  depth {m["depth"]:.2f} m  grasp point {np.linalg.norm(m["e_b"]) * 100:.1f} cm',
+                          V.GREEN))
+        elif corners is not None:
+            lines.append(('marker corners found, pose failed', V.YELLOW))
+        else:
+            age = f'  (last detection {ns / NS - self.dets[-1]["t"]:.2f} s ago)' if self.dets else ''
+            lines.append((f'marker NOT detected{age}', V.RED))
+        if ep is not None and ep['log']:
+            lines.append((f'true distance to the grasp point {float(ep["log"][-1]["dist"]) * 100:.1f} cm (judge only)',
+                          V.WHITE))
+        return lines
 
     def _image_record(self, ns, q, corners, m, latency_ms, ms):
         """Per image of an episode: detection, ArUco measurement and the truth at the capture time, Isaac's view test."""

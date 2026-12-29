@@ -41,10 +41,11 @@ def launch(context, *args, **kwargs):
     world_name = os.path.splitext(arg('world'))[0]
     tmp_dirs = []
     aux = flag('aux_views')
+    wrist = flag('wrist_views')
     waves = {'gain': arg('wave_gain'), 'period': arg('wave_period'), 'direction': arg('wave_direction')}
     wind = {'speed': arg('wind_speed'), 'direction': arg('wind_direction'), 'gust': arg('wind_gust')}
-    if any(waves.values()) or any(wind.values()) or aux:
-        world_name = _world_copy(world_name, waves, aux, tmp_dirs, wind)
+    if any(waves.values()) or any(wind.values()) or aux or wrist:
+        world_name = _world_copy(world_name, waves, aux, tmp_dirs, wind, wrist)
     sim_mode = arg('sim_mode')
     robot_urdf = arg('urdf')
     # The boat is always spawned at the world origin.
@@ -81,15 +82,23 @@ def _remove_dirs(dirs):
         shutil.rmtree(d, ignore_errors=True)
 
 
-AUX_VIEW_PANELS = ''.join(f'''
+def _image_panels(views):
+    """GUI ImageDisplay panels, docked: views = ((title, Gazebo image topic), ...)."""
+    return ''.join(f'''
       <plugin filename="ImageDisplay" name="{title}">
         <gz-gui>
           <title>{title}</title>
           <property type="string" key="state">docked</property>
         </gz-gui>
-        <topic>/aux_view/{name}</topic>
+        <topic>{topic}</topic>
         <topic_picker>false</topic_picker>
-      </plugin>''' for title, name in (('Side view', 'side'), ('Top view', 'top')))
+      </plugin>''' for title, topic in views)
+
+
+AUX_VIEW_PANELS = _image_panels((('Side view', '/aux_view/side'), ('Top view', '/aux_view/top')))
+# wrist camera as the sensor gives it (the arm's camera <topic>), and the policy view of rl_policy_node (ROS
+# /rl/wrist_view, bridged to Gazebo by wamv_arm.launch.py; empty while no policy node runs)
+WRIST_VIEW_PANELS = _image_panels((('Wrist camera', '/cam/wrist/color/image_raw'), ('Policy view', '/rl/wrist_view')))
 
 
 # vrx::USVWind elements set by the wind launch arguments (docs/waves.md, wind):
@@ -118,13 +127,13 @@ def _set_wind(sdf, src, wind):
     return sdf
 
 
-def _world_copy(world_name, waves, aux_views, tmp_dirs, wind=None):
+def _world_copy(world_name, waves, aux_views, tmp_dirs, wind=None, wrist_views=False):
     """Copy of the world with other VRX wavefield gain / period / direction (waves: key -> value string, empty = keep;
     the vrx::PublisherPlugin message on
     /vrx/wavefield/parameters; the boat buoyancy and the wave visual both read it, docs/waves.md), other USVWind values
     (wind: speed / direction / gust -> value string, empty = keep; WIND_ELEMENTS) and / or the GUI
     panels of the operator views (aux_views: ImageDisplay of /aux_view/side and /aux_view/top, cameras from
-    aux_views.xacro, docs/teleop.md). Same file name (= world name, used in the topic names) in a temporary folder,
+    aux_views.xacro, docs/teleop.md) and of the wrist views (wrist_views: WRIST_VIEW_PANELS). Same file name (= world name, used in the topic names) in a temporary folder,
     removed on shutdown."""
     src = world_name + '.sdf'
     if not os.path.isabs(src):
@@ -140,10 +149,11 @@ def _world_copy(world_name, waves, aux_views, tmp_dirs, wind=None):
         if n != 1:
             raise RuntimeError(f'{src}: wavefield parameter "{key}" found {n} times (expected 1)')
     sdf = _set_wind(sdf, src, wind)
-    if aux_views:
+    panels = (AUX_VIEW_PANELS if aux_views else '') + (WRIST_VIEW_PANELS if wrist_views else '')
+    if panels:
         if sdf.count('</gui>') != 1:
-            raise RuntimeError(f'{src}: no single <gui> block for the aux view panels')
-        sdf = sdf.replace('</gui>', AUX_VIEW_PANELS + '\n    </gui>')
+            raise RuntimeError(f'{src}: no single <gui> block for the image panels')
+        sdf = sdf.replace('</gui>', panels + '\n    </gui>')
     d = tempfile.mkdtemp(prefix='ocean_sim2sim_world_')
     tmp_dirs.append(d)
     with open(os.path.join(d, os.path.basename(src)), 'w') as f:
@@ -194,6 +204,8 @@ def generate_launch_description():
         ('wind_gust', '', 'gust standard deviation [m/s] (USVWind var_wind_gain_constants, time constant 2 s; empty = '
                           'as in the world file, 0)'),
         ('aux_views', 'False', 'True: GUI panels Side view / Top view (cameras: urdf xacro arg aux_views:=true)'),
+        ('wrist_views', 'False', 'True: GUI panels Wrist camera (/cam/wrist/color/image_raw) and Policy view '
+                                 '(/rl/wrist_view of rl_policy_node, bridged from ROS)'),
     ]
     return LaunchDescription(
         [DeclareLaunchArgument(n, default_value=d, description=desc)

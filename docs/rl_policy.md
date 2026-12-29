@@ -140,6 +140,22 @@ children get no keyboard) with the launch's own ROS node; `keys:=false` turns th
 `-p keys:=false`. Without a keyboard (background runs, `rl_eval`) there are no keys. If a crash leaves a terminal
 without echo, type `stty sane`.
 
+### Camera panels in the GUI (`wrist_views`)
+
+With the GUI the launch docks two more image panels (`wrist_views:=false` = off):
+
+- **Wrist camera**: the wrist color image as the sensor gives it (Gazebo topic `/cam/wrist/color/image_raw`).
+- **Policy view**: `rl_policy_node` publishes `/rl/wrist_view` (ROS, bridged to the GUI): the same image with the ArUco
+  marker outline (green = pose found, red = corners only) and axes, the grasp point computed from the marker (yellow),
+  the TCP (cyan), and lines: policy waiting / running with the phase, the drone input of the policy (ArUco from this
+  camera, or the model), marker detected (depth, grasp point distance) or not (time since the last detection), the true
+  distance to the grasp point (judge only). Empty while no policy node runs. Drawn only while something subscribes,
+  at most `wrist_view_rate` (15 Hz wall, 0 = off), `wrist_view_width` 640 px. Also `ros2 run rqt_image_view rqt_image_view /rl/wrist_view`.
+
+What it shows (rvi_teacher, calm water): at the start the marker is found; about 4 cm before the grasp point the
+gripper hides the lower part of the marker and detection stops, the policy moves on the last detection (0.1-0.4 s old)
+and closes.
+
 ### Flying the drone with the transmitter (`drone_motion:=rc`)
 
 The same two terminals and keys; only the drone is flown by the Radiolink transmitter (receiver -> Pico -> USB, read
@@ -210,6 +226,7 @@ Other parameters:
 | `imu_topic`, `imu_link` | `/base/imu`, `wamv/imu_wamv_link` | boat IMU for `L2_imu` / `L2_deploy`; the link's pose in the arm base comes from the URDF |
 | `imu_kp`, `imu_ki` | 0.5, 0.0625 | tilt filter gains (accelerometer pull [1/s], gyro bias learning); `/rl/start` waits until the estimate has run 40 s |
 | `keys` | true | keys in this terminal (above); only with a keyboard |
+| `wrist_view_rate`, `wrist_view_width` | 15, 640 | policy view `/rl/wrist_view` for the GUI panel: max rate [Hz wall] (0 = off; drawn only while subscribed), width [px] |
 | `push_reference` | model | drone_pushed reference: `model` (PX4 response model + offset at the first touch), `contact`, `target` (the PX4 setpoint, Isaac literal); section 12 |
 | `train_box` | [0.45, -0.20, 0.70, 0.65, 0.20, 0.80] | grasp point box of the training resets (arm base, lo xyz + hi xyz); printed at the start |
 | `start_pose_tolerance_deg` | 3 | `/rl/start` (key s) is refused when an arm joint is farther than this from the run's start pose |
