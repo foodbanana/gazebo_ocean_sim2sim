@@ -6,6 +6,11 @@ Only files without Isaac Lab imports are copied, byte for byte after a header th
   src/drone_grasp_rl/tasks/grasp_v2/kinematics.py  ->  ocean_sim2sim_rl/isaac_kinematics.py
       FK / Jacobian / damped least squares IK read from the URDF (drone_grasp_rl: "the real robot's policy loop on the
       laptop uses the same code, so the TCP target -> joint target step is identical")
+  src/drone_grasp_rl/rl/models.py, rl/student_models.py  ->  ocean_sim2sim_rl/isaac_rl/ (same names: student_models
+      imports .models)
+      image student network (TokenAttentionModel, StudentModel; RSL-RL 5.5 + tensordict, no Isaac Lab)
+  src/drone_grasp_rl/tasks/grasp_v2/mdp/predictor.py  ->  ocean_sim2sim_rl/isaac_rl/predictor.py
+      online AR base predictor (pure torch) of the student's future inputs
 
 The rest of the policy loop (measurement models, safety filter, judge) uses Isaac Lab tensors there and is ported by
 hand in ocean_sim2sim_rl (each function names its source). Do not edit the copied files: when drone_grasp_rl changes
@@ -19,7 +24,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-FILES = {'src/drone_grasp_rl/tasks/grasp_v2/kinematics.py': 'isaac_kinematics.py'}
+FILES = {'src/drone_grasp_rl/tasks/grasp_v2/kinematics.py': 'isaac_kinematics.py',
+         'src/drone_grasp_rl/rl/models.py': 'isaac_rl/models.py',
+         'src/drone_grasp_rl/rl/student_models.py': 'isaac_rl/student_models.py',
+         'src/drone_grasp_rl/tasks/grasp_v2/mdp/predictor.py': 'isaac_rl/predictor.py'}
 PKG_DIR = Path(__file__).resolve().parents[1] / 'ocean_sim2sim_rl'
 MARK = '# --- copied file below, unchanged ---\n'
 
@@ -62,6 +70,7 @@ def main():
             print(f'{name}: {"same as" if same else "DIFFERENT from"} {rel}')
             bad += not same
             continue
+        d.parent.mkdir(exist_ok=True)
         d.write_text(header(rel, git_info(src, rel)) + s.read_text())
         print(f'{name} <- {rel} ({git_info(src, rel)})')
     sys.exit(1 if bad else 0)

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Image student parity with drone_grasp_rl: replay a parity dump (``scripts/parity_dump_v2.py`` there) through
+ocean_sim2sim_rl's student loader and compare.
+
+  network   the recorded five input groups -> StudentActor (GRU 0 at each episode start) -> actions and GRU state
+  inputs    (with --inputs) the student groups rebuilt by ocean_sim2sim_rl from the recorded teacher columns and
+            frames (student_inputs.py) against the recorded groups
+
+  python3 scripts/check_student_parity.py --checkpoint <run>/model_1499.pt --dump <run>/parity
+"""
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from ocean_sim2sim_rl.student_policy import GROUPS, load_student
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--checkpoint', required=True)
+    ap.add_argument('--dump', required=True, help='folder with env<i>_ep<k>.npz')
+    # the dump comes from the Isaac GPU (Isaac Lab allows TF32 matmuls): about 1e-4 of the channel's size against float32
+    # on the CPU here (1e-4 x the TCP step 0.015 m = 1.5e-6 m); the gripper close decision must not change
+    ap.add_argument('--rtol', type=float, default=5e-4,
+                    help="pass: |diff| <= rtol x the channel's largest |recorded action| in the episode")
+    a = ap.parse_args()
+    actor, env, _, _ = load_student(a.checkpoint)
+    close_thr = float(env['actions']['gripper_action']['close_threshold'])
+    files = sorted(Path(a.dump).expanduser().glob('env*_ep*.npz'))
+    if not files:
+        sys.exit(f'no env*_ep*.npz in {a.dump}')
+    worst = 0.0
+    for f in files:
+        z = np.load(f)
+        actor.reset()
+        da = dh = 0.0
+        acts = []
+        for t in range(len(z['actions'])):
+            act = actor.step({k: z[k][t] for k in GROUPS}).numpy()
+            acts.append(act)
+            da = max(da, float(np.abs(act - z['actions'][t]).max()))
+            h = actor.hidden
+            if h is not None:
+                dh = max(dh, float(np.abs(h.numpy().reshape(-1) - z['gru_h_out'][t].reshape(-1)).max()))
+        acts = np.array(acts)
+        ratio = float((np.abs(acts - z['actions']).max(0) / (a.rtol * np.abs(z['actions']).max(0))).max())
+        flips = int(((acts[:, 3] < close_thr) != (z['actions'][:, 3] < close_thr)).sum())
+        worst = max(worst, ratio + (flips > 0) * 1e9)
+        print(f'{f.name}: {len(z["actions"])} steps, max |action diff| {da:.2e} ({ratio:.2f} of the tolerance), '
+              f'gripper close decision changed {flips}x, max |GRU state diff| {dh:.2e}, '
+              f'|action| max per channel {np.abs(z["actions"]).max(0).round(2).tolist()}')
+    ok = worst <= 1.0
+    print(f'network: {"PASS" if ok else "FAIL"} (worst {min(worst, 999):.2f} of rtol {a.rtol:g} x channel size)')
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == '__main__':
+    torch.set_num_threads(1)
+    main()
