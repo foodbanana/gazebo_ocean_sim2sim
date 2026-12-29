@@ -56,7 +56,7 @@ The checkpoint is not part of this repository. Give the path of `model_<n>.pt`; 
 | run | task | note |
 |---|---|---|
 | `drone_grasp_v2_rb10/2026-12-26_08-51-55_ft_t9_cont/model_3398.pt` | Stab-Yaw-NoFuture | teacher t9 + 400 iterations. Trained without gripper occlusion (`realistic` off) |
-| `v2_rvi_teacher` (on the server, to copy) | same 56 inputs, realistic view | the next one to try |
+| `server_copies/v2_rvi_teacher/model_2999.pt` | Stab-Yaw-NoFuture | teacher trained with the realistic view (`realistic: all`: finger occlusion, detection table); otherwise the same settings as t9 (env.yaml diff: only `realistic`, `num_envs`, paths). Section 13 |
 
 ## 4. Offline parity check
 
@@ -591,3 +591,27 @@ episode that ended with the arm touching the drone (`drone_collision`, `drone_pu
 (sim time stopped) or the episode started with NaN. These episodes are left out above (K2 L2_deploy + model: 9 valid).
 Not seen in calm water or with static / hover drones so far. Also in wind the PX4 drone sits 7 cm off its setpoint, so
 the reset's approach check (`approach_tol`) never passes and each reset waits the 30 s `approach_timeout`.
+
+## 13. Realistic-view teacher `v2_rvi_teacher` (2026-12-29)
+
+Isaac (server eval, realistic-view grid): 51.0 % (t9 14.6 %); ideal view 33.2 %. The run differs from t9 only in
+`drone_estimate` `realistic: all` (finger occlusion from a gripper depth mask, detection rates from the 1280 x 800
+sticker test). Neither is ported: with `drone_source:=model` the node uses the plain view (`realistic_dropped`), so the
+model input shows this policy the ideal view, where it is weaker in Isaac too. The ArUco input has the real occlusion.
+
+Offline parity (section 4): with `realistic: all` the episodes differ from the first step (Isaac: drone not seen at the
+start; ours: seen). With `realistic` removed from a copy of env.yaml: ALL PASS (actions within 1e-3).
+
+Calm water, PX4 static hover, group A placements 0-9, same placements and seeds as sections 7, 8, 11:
+
+| input | `v2_rvi_teacher` | t9 `model_3398` (section 11) |
+|---|---|---|
+| `L2_deploy` + ArUco | **9/10** (1 `protective_stop`) | 6/10 (3 `drone_pushed_closing`, 1 `failed:slip`) |
+| `L2_deploy` + model | 5/10 (3 `drone_pushed_closing`, 1 `protective_stop`, 1 `drone_lost`) | 10/10 |
+
+- t9's numbers used the old `target` reference. With it, rvi + ArUco would be 8/10 (placement 8: 0.109 m).
+- Both protective stops look the same: a fast approach (within 1 cm of the grasp point after 0.6-1.0 s), the arm runs
+  2-3 cm past it while the fingers close and hits the drone body (207 N; the joint-speed spike stops the arm). In
+  Isaac, collisions of this policy also double in the ideal view (11.9 -> 24.5 % of the episodes).
+- The pull after the grip (section 10) is there too: the gripped drone moves 13-35 cm in the 1 s confirmation, the TCP
+  from x 0.46-0.52 to 0.32-0.38 m and up 5-14 cm (base frame).
