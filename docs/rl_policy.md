@@ -700,7 +700,8 @@ ros2 run ocean_sim2sim_rl rl_policy_node --ros-args -p checkpoint:=<runs>/v2_rvi
     -p base_level:=L2_deploy -p drone_source:=aruco
 ```
 
-Keys, `rl_eval` and the inputs (`base_level`, `drone_source`) are the same as for the teachers. Without student
+Keys, `rl_eval` and the inputs (`base_level`, `drone_source`) are the same as for the teachers. `-p image_aug:=train`
+puts Isaac's training augmentation on the student image (below). Without student
 camera frames the start is refused with the reason. With the GUI a third panel **Student input** shows what the
 network gets (`/rl/student_view`: RGB | depth, near = bright, black = no valid depth, 4x enlarged).
 
@@ -781,6 +782,50 @@ launch per wave gain (headless):
 Isaac 62.8 % is on its realistic-view grid with sea states and drone motion; these 8 points in calm water and gain 0.3
 show the behaviour, not a rate.
 
+### Image augmentation (`image_aug:=train`)
+
+Isaac renders depth exactly and evaluates the student on the clean render (the task's default `mode: off`; the parity
+dump too), as this camera does. Noise and holes were only in training: `image_aug.wrist_rgbd_aug` `mode: train`
+augments 80 % of the training episodes. The node can put the same augmentation on the student image to test the
+policy with a noisy image (`-p image_aug:=train`, off by default; `image_aug_p` = share of the episodes, default 1):
+
+- per episode: brightness +-0.2, contrast 0.7-1.3, saturation 0.6-1.4, gamma 0.8-1.25, channel gain 0.85-1.15, pixel
+  noise sigma 0-0.03, 3 x 3 blur (20 % of the episodes), depth noise sigma = (0-0.01) x z^2, hole probability 0-0.5,
+  occluder probability 0-0.05;
+- per step: the pixel and depth noise, up to 3 small holes (no depth return, up to 11 x 15 px), an occluding
+  rectangle (random color, no depth return);
+- not ported: the background replacement (procedural RGB backgrounds, depth background rendered / none / plane
+  around the drone and the fingers): it randomizes Isaac's scene, and the Gazebo scene is another background anyway.
+
+The draws come from the episode seed (`rl_eval`: the same for every condition of a placement) and are in the episode
+result (`image.aug`). The GUI panel "Student input" shows the augmented image. `check_student_inputs.py`: against
+drone_grasp_rl's `_augment` with the same draws and random numbers (background kept) on 300 dump renders, max
+difference 0 (the noise follows the image's memory layout, as `randn_like` there); the per-episode draws against the
+Isaac term's own reset (4000 episodes): minimum, maximum and mean of every parameter within 1.1 % of its range. For
+comparison, a D456's stereo depth noise is about z^2 x 0.002 m (subpixel 0.08 at 848 x 480, 95 mm baseline: 0.5 mm at
+0.5 m, 2 mm at 1 m); the augmentation draws up to 5 times that.
+
+Same scene, placements and seeds as the table above, every episode augmented:
+
+| point (group) | calm, `L2_deploy` + ArUco | calm, `L1` + model | gain 0.3, `L2_deploy` + ArUco | gain 0.3, `L1` + model |
+|---|---|---|---|---|
+| A (0.53, 0.18, 0.80) | success | success | success | success |
+| `x70_y+00_z95` (B) | success | success | `drone_pushed_closing` | success |
+| `x55_y+00_z105` (C, above the filter box) | `failed:missed` | `failed:missed` | `failed:missed` | success |
+| `x55_y-30_z75` (D) | success | success | success | success |
+| A (0.59, -0.01, 0.78) | success | success | success | success |
+| `x55_y-20_z85` (B) | success | success | success | success |
+| `x55_y+00_z108` (C, above the filter box) | `failed:missed` | `time_out` | `drone_pushed_closing` | `failed:missed` |
+| `x80_y+00_z75` (D) | success | success | success | success |
+| **total** (clean image) | 6/8 (6/8) | 6/8 (6/8) | 5/8 (7/8) | 7/8 (7/8) |
+
+- Calm water: the same outcome at every point as with the clean image.
+- Gain 0.3, ArUco: two points changed, both borderline: `x70_y+00_z95` closed 1.2 cm from the grasp point and pushed
+  the drone 8.4 cm (limit 8 cm; with the model input, same noise: success), and `x55_y+00_z105` above the filter box,
+  which the clean runs reached only with the heave's help. With 8 episodes per column this is within the run-to-run
+  spread seen with the teacher (above).
+- Frames 6.0 ms old on average, none late; input building + network 11 ms per step on average (9 ms without).
+
 Teachers on this branch: the teacher path is unchanged (`check_rl_offline.py` with t9: ALL PASS). In Gazebo,
 `v2_rvi_teacher`, `L2_deploy` + ArUco, calm, group A placements 0-9, one launch each: main 6/10, this branch 6/10, this
 branch with `student_camera:=true` 8/10 (section 13: 9/10). The same placement changes its outcome from run to run
@@ -795,5 +840,9 @@ episodes do not separate the three.
 - The visual gap: Gazebo's lighting, materials, water and sky are not Isaac's (the drone and marker models are the
   same files). The student succeeds at every reachable point in the box with this view, so the gap does not stop it
   here; it was not measured further (no randomized lighting / textures).
-- Real robot: the inputs are the deployable ones (`L2_deploy`, ArUco, the wrist D456 color and depth at 128 x 96);
-  the real D456 depth (noise, holes, the color-depth registration) is not modelled: Gazebo's depth is exact.
+- Real robot: the inputs are the deployable ones (`L2_deploy`, ArUco, the wrist D456 color and depth at 128 x 96).
+  Gazebo's depth is exact, as Isaac's; the real D456 depth (holes at edges and on thin parts such as the propellers,
+  the color-depth registration) is not modelled. Generic noise and holes: `image_aug:=train` (above). The minimum
+  range (no depth closer than 0.29 m) is in the input encoding on both sides.
+- Propeller keep-out: the action layer (from Isaac) pushes the arm target out of 10.6 cm around the propeller hubs
+  using the true drone pose, also with `L2_deploy` + ArUco; on the robot it would need the ArUco estimate.

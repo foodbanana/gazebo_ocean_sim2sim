@@ -15,6 +15,9 @@ Sources (drone_grasp_rl, ported line by line for batch size 1; what differs is o
 - Isaac Lab ``CircularBuffer`` (observation history) -> :class:`History`: ``student_history`` (15, 37), the first step
   of an episode fills every row.
 - ``tasks/grasp_v2/mdp/student_obs.py`` ``wrist_rgbd`` -> :func:`rgbd_image`: ``student_image`` (4, 96, 128).
+- ``tasks/grasp_v2/mdp/image_aug.py`` ``wrist_rgbd_aug`` (``mode="train"``, the student's training augmentation) ->
+  :class:`ImageAug`, optional (off by default: Isaac evaluates the student on the clean render): the whole-image part
+  (color, pixel noise, blur, depth noise ~ z^2, holes, occluding rectangles), without the background replacement.
 
 All tensors are (1, ...) float32 like the Isaac code's (N, ...), except the group outputs (no batch dimension).
 """
@@ -23,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from . import rot
 from .isaac_rl.predictor import OnlineAR, at_offsets
@@ -346,11 +350,96 @@ class History:
         return self.buf
 
 
-def rgbd_image(rgb, depth, depth_min=DEPTH_MIN, depth_max=DEPTH_MAX):
+class ImageAug:
+    """image_aug.wrist_rgbd_aug, ``mode="train"``, for one image: the per-episode draws of ``reset`` and the
+    whole-image part of ``_augment`` (photometric, Gaussian pixel noise, 3 x 3 blur, depth noise ~ z^2, small holes,
+    occluding rectangles), line by line. Not ported: the background replacement (RGB from a procedural bank, depth
+    rendered / no return / plane outside the drone and the fingers): it randomizes the training scene, and the Gazebo
+    scene is already another background. Isaac augments an episode with probability ``p_aug`` 0.8 in training; here
+    ``p`` (default 1: every episode). ``reset(seed)`` makes the draws and the per-step noise of an episode reproducible
+    (the same seed gives the same augmentation, e.g. for every input condition of a placement)."""
+
+    MODES = ('off', 'train')
+
+    def __init__(self, p=1.0):
+        self.p_aug = float(p)
+        self.g = None
+        self.on = False
+
+    def reset(self, seed):
+        g = self.g = torch.Generator().manual_seed(10007 + int(seed))
+        u = lambda lo, hi, *shape: lo + (hi - lo) * torch.rand(shape or (1,), generator=g)  # noqa: E731
+        self.on = bool(torch.rand(1, generator=g) < self.p_aug)
+        self.bright, self.contrast, self.sat = u(-0.2, 0.2), u(0.7, 1.3), u(0.6, 1.4)
+        self.gamma = torch.exp(u(math.log(0.8), math.log(1.25)))
+        self.gain = u(0.85, 1.15, 1, 3)
+        self.noise = u(0.0, 0.03)
+        self.blur = (torch.rand(1, generator=g) < 0.2).float()
+        self.dnoise = u(0.0, 0.01)            # sigma = dnoise * z^2 [m]
+        self.holes = u(0.0, 0.5)              # per-step probability of each of 3 small holes
+        self.occ = u(0.0, 0.05)               # per-step probability of an occluding rectangle
+
+    def params(self):
+        """The episode's draws (for the log)."""
+        if self.g is None:
+            return None
+        r = lambda t: [round(float(v), 4) for v in t.reshape(-1)]  # noqa: E731
+        return {'on': self.on, 'p': self.p_aug, 'bright': r(self.bright), 'contrast': r(self.contrast),
+                'saturation': r(self.sat), 'gamma': r(self.gamma), 'gain': r(self.gain), 'noise': r(self.noise),
+                'blur': bool(self.blur[0] > 0), 'depth_noise': r(self.dnoise), 'holes': r(self.holes),
+                'occluder': r(self.occ)}
+
+    def __call__(self, rgb, depth):
+        """rgb (1, 3, H, W) in [0, 1], depth (1, 1, H, W) [m] (inf: no return) -> augmented (rgb, depth)."""
+        if not self.on:
+            return rgb, depth
+        g = self.g
+        n, _, h, w = rgb.shape
+        rgb_a, depth_a = rgb, depth
+        # photometric (whole image)
+        gray = rgb_a.mean(1, keepdim=True)
+        x = gray + self.sat.view(-1, 1, 1, 1) * (rgb_a - gray)
+        mean = x.mean(dim=(1, 2, 3), keepdim=True)
+        x = mean + self.contrast.view(-1, 1, 1, 1) * (x - mean) + self.bright.view(-1, 1, 1, 1)
+        x = x * self.gain.view(-1, 3, 1, 1)
+        x = x.clamp(0, 1) ** self.gamma.view(-1, 1, 1, 1)
+        xb = F.avg_pool2d(F.pad(x, (1, 1, 1, 1), mode='replicate'), 3, stride=1)
+        x = torch.where(self.blur.view(-1, 1, 1, 1) > 0, xb, x)
+        # randn_like with a generator: the noise follows the image's memory layout as in Isaac (RGB channels last)
+        x = x + self.noise.view(-1, 1, 1, 1) * torch.empty_like(x).normal_(generator=g)
+        # depth noise ~ z^2 and holes
+        fin = torch.isfinite(depth_a)
+        dn = depth_a + self.dnoise.view(-1, 1, 1, 1) * depth_a.clamp(max=10.0) ** 2 * torch.empty_like(
+            depth_a).normal_(generator=g)
+        depth_a = torch.where(fin, dn, depth_a)
+        hole = torch.zeros(n, 1, h, w, dtype=torch.bool)
+        yy = torch.arange(h).view(1, 1, h, 1)
+        xx = torch.arange(w).view(1, 1, 1, w)
+        for _ in range(3):
+            act = (torch.rand(n, generator=g) < self.holes).view(-1, 1, 1, 1)
+            cy, cx = torch.randint(0, h, (n, 1, 1, 1), generator=g), torch.randint(0, w, (n, 1, 1, 1), generator=g)
+            ry, rx = torch.randint(1, 6, (n, 1, 1, 1), generator=g), torch.randint(1, 8, (n, 1, 1, 1), generator=g)
+            hole |= act & ((yy - cy).abs() <= ry) & ((xx - cx).abs() <= rx)
+        # occluding rectangle: random color, no depth return
+        act = (torch.rand(n, generator=g) < self.occ).view(-1, 1, 1, 1)
+        cy, cx = torch.randint(0, h, (n, 1, 1, 1), generator=g), torch.randint(0, w, (n, 1, 1, 1), generator=g)
+        ry = (torch.rand((n, 1, 1, 1), generator=g) * 0.2 + 0.075) * h
+        rx = (torch.rand((n, 1, 1, 1), generator=g) * 0.2 + 0.075) * w
+        occ = act & ((yy - cy).abs() <= ry) & ((xx - cx).abs() <= rx)
+        x = torch.where(occ, torch.rand((n, 3, 1, 1), generator=g).expand_as(x), x)
+        depth_a = torch.where(hole | occ, torch.full_like(depth_a, math.inf), depth_a)
+        return x.clamp(0, 1), depth_a
+
+
+def rgbd_image(rgb, depth, depth_min=DEPTH_MIN, depth_max=DEPTH_MAX, aug=None):
     """student_obs.wrist_rgbd for one image: rgb (H, W, 3) uint8, depth (H, W) [m] along the optical axis (inf / nan
-    where nothing is hit) -> (4, H, W) float32: RGB / 255, depth / depth_max (0 outside [depth_min, depth_max])."""
+    where nothing is hit) -> (4, H, W) float32: RGB / 255, depth / depth_max (0 outside [depth_min, depth_max]).
+    ``aug``: an :class:`ImageAug` applied before the depth encoding, as image_aug._clean does."""
     rgb = torch.as_tensor(np.ascontiguousarray(rgb)).float() / 255.0
     d = torch.as_tensor(np.ascontiguousarray(depth, dtype=np.float32))[..., None]
+    if aug is not None and aug.on:
+        r, dd = aug(rgb.permute(2, 0, 1)[None], d.permute(2, 0, 1)[None])
+        rgb, d = r[0].permute(1, 2, 0), dd[0].permute(1, 2, 0)
     valid = torch.isfinite(d) & (d >= depth_min) & (d <= depth_max)
     d = torch.where(valid, d / depth_max, torch.zeros_like(d))
     return torch.cat([rgb, d], dim=-1).permute(2, 0, 1).contiguous()

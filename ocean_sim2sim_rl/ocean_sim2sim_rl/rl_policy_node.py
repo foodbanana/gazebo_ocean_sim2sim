@@ -24,7 +24,9 @@ reaches the policy step after it was processed (sim time). With the model source
 Image student checkpoints (drone_grasp_rl DistillationRunner, StudentModel): the scene needs student_camera:=true
 (128 x 96 RGB-D, /cam/wrist/student/image + depth_image). Each policy step takes the frame of its tick (the newest
 with a stamp up to the tick, waiting up to image_wait [s wall] for one no older than image_tolerance [s]), and the
-student's predictor gets the last 8 s of the base before the episode (ocean_sim2sim_rl.student_inputs).
+student's predictor gets the last 8 s of the base before the episode (ocean_sim2sim_rl.student_inputs). image_aug:=train
+puts drone_grasp_rl's training augmentation on the student image (color, pixel noise, blur, depth noise, holes,
+occluding rectangles; no background replacement), drawn per episode seed; off by default.
 
 Topics in:  /robot_description, /joint_state_broadcaster/joint_states, /sim/boat_ground_truth,
             /sim/drone_ground_truth, /sim/robot_contacts (drone contact forces), /protective_stop,
@@ -163,6 +165,12 @@ class RlPolicyNode(Node):
         self.st_depth_topic = str(p('student_depth_topic', '/cam/wrist/student/depth_image').value)
         self.image_wait = float(p('image_wait', 0.5).value)            # [s wall] wait for the frame of a policy step
         self.image_tol = float(p('image_tolerance', 0.009).value)      # [s] frame older than this: wait / late
+        # optional student image augmentation (student_inputs.ImageAug: drone_grasp_rl's training augmentation without
+        # the background replacement): off (default; Isaac evaluates on the clean render) / train; image_aug_p =
+        # share of the episodes augmented. Read at /rl/start (may be changed between episodes); draws per episode seed
+        p('image_aug', 'off')
+        p('image_aug_p', 1.0)
+        self.img_aug = None
         self.st_view_t = 0.0
         self.drone_model = str(p('drone_model', 'spry_plus_aruco').value)
         # boat IMU estimate (base levels L2_imu / L2_deploy; runs all the time, logged with every level)
@@ -427,7 +435,7 @@ class RlPolicyNode(Node):
         """(image (4, H, W), age [s]) of the newest frame with a stamp up to tick ns, or (None, None)."""
         for t, rgb, depth in reversed(self.st_frames):
             if t <= ns + self.tick_ns // 4:
-                return student_inputs.rgbd_image(rgb, depth), (ns - t) / NS
+                return student_inputs.rgbd_image(rgb, depth, aug=self.img_aug), (ns - t) / NS
         return None, None
 
     def _publish_student_view(self, header, img):
@@ -813,6 +821,8 @@ class RlPolicyNode(Node):
                     vals.append((t[2], math.atan2(math.sin(y - rest.yaw), math.cos(y - rest.yaw))))
                 past = torch.tensor(vals, dtype=torch.float32).T
         seed = self.episode_seed if self.episode_seed >= 0 else self.seed + 1000 * self.episodes_done
+        if self.img_aug is not None:
+            self.img_aug.reset(seed)
         pred_poses, pred_imu = self._predictor_past(ns, rest) if self.is_student else (None, None)
         ag.reset(s.q, s.gripper_angle, base_in_rest, past, seed=seed, pred_poses=pred_poses, pred_imu=pred_imu)
         drone_b = rot.quat_apply_inverse(s.base_quat, s.drone_pos - s.base_pos)[0]
@@ -931,7 +941,8 @@ class RlPolicyNode(Node):
             ages = np.asarray(ep['img_age']) * 1000
             res['image'] = {'frames': len(ages), 'late': ep['img_late'], 'tolerance_ms': self.image_tol * 1000,
                             'age_ms': None if not len(ages) else {'mean': round(float(ages.mean()), 2),
-                                                                  'max': round(float(ages.max()), 2)}}
+                                                                  'max': round(float(ages.max()), 2)},
+                            'aug': self.img_aug.params() if self.img_aug is not None else None}
         self.episode_pub.publish(String(data=json.dumps(res)))
         self.last_result = res
         if self.key_reader is not None and self.key_reader.old is not None:
@@ -1012,6 +1023,9 @@ class RlPolicyNode(Node):
         level = str(self.get_parameter('base_level').value)
         source = str(self.get_parameter('drone_source').value)
         why = why or self._check_inputs(level, source)
+        aug = str(self.get_parameter('image_aug').value)
+        if not why and aug not in student_inputs.ImageAug.MODES:
+            why = f'image_aug must be one of {student_inputs.ImageAug.MODES}: {aug}'
         if not why and level in measure.BaseMeasurement.IMU_LEVELS:
             if self.imu_est is None or self.imu_est.t is None:
                 why = f'base_level {level}: no IMU estimate (no {self.imu_topic} yet, or IMU link {self.imu_link})'
@@ -1030,6 +1044,13 @@ class RlPolicyNode(Node):
             self.base_level, self.drone_source = level, source
             self.get_logger().info(f'inputs changed: base {level}, drone {source}')
         self.episode_seed = int(self.get_parameter('episode_seed').value)
+        p_aug = float(self.get_parameter('image_aug_p').value)
+        if aug == 'off' or not self.is_student:
+            self.img_aug = None
+        elif self.img_aug is None or self.img_aug.p_aug != p_aug:
+            self.img_aug = student_inputs.ImageAug(p_aug)
+            self.get_logger().info(f'student image augmentation on (Isaac training augmentation without the '
+                                   f'background, share of episodes {p_aug})')
         self.start_req = True
         return True, f'starting at the next tick (base {level}, drone {source})'
 
@@ -1077,7 +1098,8 @@ class RlPolicyNode(Node):
         lines = ['[STATE]',
                  f'  checkpoint {self.ck.run_name}/{self.ck.path.name} ({self.ck.kind})',
                  *(['  student camera: ' + (f'{len(self.st_frames)} recent frames' if self.st_frames else
-                                            'no frames (student_camera:=true?)')] if self.is_student else []),
+                                            'no frames (student_camera:=true?)'),
+                    f'  image augmentation: {self.get_parameter("image_aug").value}'] if self.is_student else []),
                  f'  next start: base {self.get_parameter("base_level").value}, drone '
                  f'{self.get_parameter("drone_source").value}',
                  '  episode: ' + ('running' if self.episode is not None else 'none'),
