@@ -603,11 +603,17 @@ boat the drone has to follow the boat and the base input has to be L2.
 Old reference (`target`) in the same runs: it would have counted a push in 6 of 10 (K2, model) and 8 of 10 (K2, ArUco)
 episodes, 2 of 10 in K1 (model), against 1 / 1 / 0 with `model`.
 
-**Open problem (K2, waves):** twice the drone state broke during a reset (positions of 1e2-1e112 m, NaN) after an
-episode that ended with the arm touching the drone (`drone_collision`, `drone_pushed_closing`); the next reset then hung
-(sim time stopped) or the episode started with NaN. These episodes are left out above (K2 L2_deploy + model: 9 valid).
-Not seen in calm water or with static / hover drones so far. Also in wind the PX4 drone sits 7 cm off its setpoint, so
-the reset's approach check (`approach_tol`) never passes and each reset waits the 30 s `approach_timeout`.
+**Was an open problem (K2, waves), fixed 2026-12-29:** twice the drone state broke during a reset (positions of
+1e2-1e112 m, NaN); the next reset then hung (sim time stopped) or the episode started with NaN. These episodes are left
+out above (K2 L2_deploy + model: 9 valid). Cause (reset repeats with a contact recorder): during the 10 - 20 s PX4 air
+start the drone is held on a world-fixed anchor at the hover point while the boat drifts (wind) and heaves (waves)
+under it, so the upper arm and the fingers hit the held drone (5 of 6 resets); the stiff contact broke the state or
+flipped the drone (PX4 roll failure, disarm, the dropped drone wedged in the arm). Now the air start happens at a
+staging point above the hover point and the approach descends from there; a start check fails the reset if the drone
+is not armed / far away, and a stalled sim time fails it instead of waiting forever ([`drone_px4.md`](drone_px4.md) 3).
+Also the wind offset of the PX4 drone (5 - 9 cm off its setpoint) made every reset wait the 30 s `approach_timeout`; the
+approach now also ends when the drone has settled within 8 cm. Checked: 18 K2 resets, 6 K1, 8 calm, all fine.
+`rl_eval` gives up after `--reset-tries` (5) failed resets in a row.
 
 ## 13. Realistic-view teacher `v2_rvi_teacher` (2026-12-29)
 

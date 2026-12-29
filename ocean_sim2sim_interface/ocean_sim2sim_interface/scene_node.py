@@ -31,13 +31,25 @@
       6. hold off (gripper goal = open)
     Response message = JSON (seed, target, offsets, positions, sim seconds per phase, wall time).
     On failure success False and the hold stays on (commands ignored) until a reset succeeds.
-  - PX4 approach (drone_mode px4, approach_tol > 0): after the air start the drone may no longer be at the hover point
-    relative to the boat (wind: the boat drifts 1 - 2 m during the 15 - 20 s air start). Already within approach_tol:
-    nothing happens. Else the scene flies it there with the bridge reference mode follow and its own setpoints
-    (/drone/px4/setpoint, 10 Hz sim): the hover point of the boat NOW (linear fit of the robot base over base_average s
-    evaluated at the last sample: drift without the lag of a mean, waves averaged) + the boat drift velocity as
-    feedforward + heading, until the drone stays within approach_tol for 0.5 s (ground truth, scene placement like
-    the spawn; not part of what is evaluated), at most approach_timeout s.
+  - PX4 staging (drone_mode px4, stage_lift > 0, approach_tol > 0; 2026-12-29): anchor + drone are spawned at the
+    staging point stage_lift above the hover point (at least stage_min_z above the robot base) and the air start
+    (PX4 restart, arm, release, settle) happens there, clear of the arm: the anchor is world-fixed, and during the
+    10 - 20 s air start the boat drifts (wind) and heaves (waves) under it. At the hover point the upper arm and the
+    fingers hit the held drone (K2: 5 of 6 resets), which broke the drone state or flipped it. stage_lift 0 = air
+    start at the hover point (before).
+  - PX4 approach (drone_mode px4, approach_tol > 0): after the air start the drone is not at the hover point relative
+    to the boat (staging; wind: the boat drifts 1 - 2 m). The scene flies it there with the bridge reference mode
+    follow and its own setpoints (/drone/px4/setpoint, 10 Hz sim): the hover point of the boat NOW (linear fit of the
+    robot base over base_average s evaluated at the last sample: drift without the lag of a mean, waves averaged) +
+    the boat drift velocity as feedforward + heading. Staged: first at the staging height to above the hover point,
+    then down at stage_descent_speed. Done when the drone stays within approach_tol for 0.5 s, or has settled
+    (moved less than approach_settle_speed relative to the hover point over approach_settle_window s, mean error
+    below approach_max_error: steady wind keeps it a few cm downwind), at most approach_timeout s (ground truth,
+    scene placement like the spawn; not part of what is evaluated). Without staging and already within
+    approach_tol: nothing happens.
+  - Start check (PX4): PX4 armed, drone position finite and within start_max_error of the hover point, else the reset
+    fails (success False; the next reset removes the drone and restarts PX4). Sim time standing still for
+    stall_timeout wall seconds while the scene waits also fails the reset (it waited forever before).
   - drone_motion follow (PX4, ocean_sim2sim_follow tag_follow_node): after the approach the scene sends the tag follow
     command (/drone/follow/cmd: mode follow_mode hold | sweep_y | sweep_x, offset of the hover point in the tag plate frame from
     robot_description, z = world hover height) and the bridge reference mode follow. tag_observe true (drone camera
@@ -80,6 +92,12 @@ ANCHOR_SDF = """<?xml version="1.0"?>
   <link name="link"/>
   <joint name="world_joint" type="fixed"><parent>world</parent><child>link</child></joint>
 </model></sdf>"""
+
+
+# approach at the staging height: horizontal error below which the descent starts (the drone is clear of the arm there,
+# the descent goes on correcting x, y)
+STAGE_XY_TOL = 0.15
+DESCENT_TAU = 0.5        # [s] the descent slows down exponentially over its last stage_descent_speed x DESCENT_TAU
 
 
 # ---------------------------------------------------------------- small 3D helpers (no numpy needed)
@@ -222,6 +240,28 @@ class SceneNode(Node):
         self.tag_link = str(p('tag_link', 'apriltag_frame').value)
         self.approach_tol = float(p('approach_tol', 0.05).value)
         self.approach_timeout = float(p('approach_timeout', 30.0).value)
+        # approach also done when "settled": over the last approach_settle_window s the drone moved less than
+        # approach_settle_speed relative to the hover point and its mean error is below approach_max_error (steady wind
+        # keeps the PX4 drone a few cm downwind: 5 - 9 cm at 3 m/s, never within approach_tol; after the release it is
+        # blown up to 0.85 m away and comes back over 20 - 30 s, so a looser error accepted it still 13 cm off)
+        self.approach_settle_speed = float(p('approach_settle_speed', 0.02).value)
+        self.approach_settle_window = float(p('approach_settle_window', 2.0).value)
+        self.approach_max_error = float(p('approach_max_error', 0.08).value)
+        # PX4 staging: the air start (anchored PX4 restart 10 - 20 s, release, settle) happens stage_lift above the hover
+        # point, at least stage_min_z above the robot base (level base frame; the arm at init_pose is at most 0.87 m
+        # high, the drone reaches 0.05 m below its body origin). The anchor is world-fixed while the boat drifts and
+        # heaves under it: at the hover point the upper arm and the fingers hit the held drone (K2 waves 0.3 + wind
+        # 3 m/s: 5 of 6 resets; stiff contact -> exploded drone state or PX4 roll failure). Then the approach flies to
+        # above the hover point at the staging height and descends at stage_descent_speed. stage_lift 0: air start at
+        # the hover point (before 2026-12-29). Needs the approach (approach_tol > 0).
+        self.stage_lift = float(p('stage_lift', 0.30).value)
+        self.stage_min_z = float(p('stage_min_z', 1.25).value)
+        self.stage_descent_speed = float(p('stage_descent_speed', 0.3).value)
+        # before the episode starts: PX4 armed, drone position finite and within start_max_error of the hover point,
+        # else the reset fails (the next reset removes the drone and restarts PX4)
+        self.start_max_error = float(p('start_max_error', 0.5).value)
+        # sim time not advancing for stall_timeout wall seconds while the scene waits: the reset fails (0 = wait forever)
+        self.stall_timeout = float(p('stall_timeout', 30.0).value)
         self.hover_preset = str(p('hover_preset', 'mid').value)
         self.px4_state = None
         seed = int(p('seed', -1).value)
@@ -421,45 +461,130 @@ class SceneNode(Node):
         ox, oy = c * pos_base[0] - s * pos_base[1], s * pos_base[0] + c * pos_base[1]
         return [base[0] + ox, base[1] + oy, base[2] + pos_base[2]], [vx - r * oy, vy + r * ox, 0.0], _wrap(yaw + dyaw)
 
-    def _approach(self, pos_base, p, yaw, dyaw=0.0):
-        """Fly the drone to the hover point of the boat now (scene setpoints with the drift as feedforward) until it
-        stays within approach_tol for 0.5 s. Returns (target, yaw, info)."""
+    def _settled(self, hist):
+        """Mean error over hist [(t, rel)] if it covers approach_settle_window and the drone moved less than
+        approach_settle_speed relative to the hover point over it, else None."""
+        if not hist or hist[-1][0] - hist[0][0] < 0.95 * self.approach_settle_window:
+            return None
+        (t_a, r_a), (t_b, r_b) = hist[0], hist[-1]
+        if math.dist(r_a, r_b) / (t_b - t_a) >= self.approach_settle_speed:
+            return None
+        return sum(math.sqrt(sum(c * c for c in r)) for _, r in hist) / len(hist)
+
+    def _approach(self, pos_base, p, yaw, dyaw=0.0, hover_z=None):
+        """Fly the drone to the hover point of the boat now (scene setpoints with the drift as feedforward). p: where
+        it hovers now (world, the release point), hover_z: world height of the hover point (None: p[2]). Staged
+        (hover_z below p[2]): 1. at the height p[2] to above the hover point (horizontal error below
+        STAGE_XY_TOL for 0.5 s, or settled, or half the timeout), 2. down at stage_descent_speed. Done when the
+        drone stays within approach_tol for 0.5 s or has settled within approach_max_error (_settled), at most
+        approach_timeout s. Returns (target, yaw, info)."""
         t0 = self.now()
+        hz = p[2] if hover_z is None else hover_z
+        staged = p[2] - hz > 1e-3
         q, v, qyaw = self._hover_point_now(pos_base, dyaw)
+        q[2] = hz
         tp = (self.px4_state or {}).get('true_position')
         err = None if tp is None else math.dist(tp, q)
-        info = {'start_error': None if err is None else round(err, 4), 'drift': [round(a, 4) for a in v[:2]]}
-        if err is not None and err < self.approach_tol and abs(_wrap(qyaw - yaw)) < math.radians(2.0):
-            info.update(needed=False, error=round(err, 4), sim_s=0.0)
+        info = {'start_error': None if err is None else round(err, 4), 'drift': [round(a, 4) for a in v[:2]],
+                'staged': staged}
+        if not staged and err is not None and err < self.approach_tol and abs(_wrap(qyaw - yaw)) < math.radians(2.0):
+            info.update(needed=False, error=round(err, 4), sim_s=0.0, done='tol')
             return p, yaw, info
-        q[2] = p[2]                                     # height: as placed (world, not followed)
         self._px4_reference('follow', p, ready=False, yaw=yaw)
-        t_in = None
+        phase, t_phase, t_in, hist, done, rel = ('above' if staged else 'hover'), t0, None, deque(), 'timeout', None
+        z_sp, t_prev = p[2], t0
         while True:
             q, v, qyaw = self._hover_point_now(pos_base, dyaw)
-            q[2] = p[2]
             now = self.now()
+            if phase == 'above':
+                q[2] = p[2]
+            elif phase == 'descend':
+                # stage_descent_speed, slowing down over the last part (time constant DESCENT_TAU): a ramp that stopped
+                # at full speed went 4.4 cm below the hover point (fingertips 5 cm below the lowest drone)
+                vz = min(self.stage_descent_speed, (z_sp - hz) / DESCENT_TAU)
+                z_sp = max(hz, z_sp - vz * (now - t_prev))
+                if z_sp - hz < 0.002:
+                    z_sp, vz = hz, 0.0
+                q[2], v[2] = z_sp, -vz
+            else:
+                q[2] = hz
+            t_prev = now
             self.pub_sp.publish(String(data=json.dumps({'t': now, 'p': q, 'v': v, 'yaw': qyaw})))
             tp = (self.px4_state or {}).get('true_position')
-            err = None if tp is None else math.dist(tp, q)
-            if err is not None and err < self.approach_tol:
+            if tp is not None:
+                rel = [a - b for a, b in zip(tp, q)]
+                if phase == 'above':
+                    rel[2] = 0.0                          # height: holding the staging height
+                err = math.sqrt(sum(c * c for c in rel))
+                hist.append((now, rel))
+                while now - hist[0][0] > self.approach_settle_window:
+                    hist.popleft()
+            settled = self._settled(hist)
+            tol = STAGE_XY_TOL if phase == 'above' else self.approach_tol
+            if err is not None and err < tol:
                 t_in = now if t_in is None else t_in
-                if now - t_in >= 0.5:
-                    break
             else:
                 t_in = None
+            in_tol = t_in is not None and now - t_in >= 0.5
+            if phase == 'above':
+                if in_tol or settled is not None or now - t0 > 0.5 * self.approach_timeout:
+                    info['above_s'] = round(now - t0, 2)
+                    phase, t_phase, t_in = 'descend', now, None
+                    hist.clear()
+            elif phase == 'descend':
+                if z_sp <= hz:
+                    info['descend_s'] = round(now - t_phase, 2)
+                    phase, t_phase, t_in = 'hover', now, None
+                    hist.clear()
+            elif in_tol:
+                done = 'tol'
+                break
+            elif settled is not None and settled < self.approach_max_error:
+                done = 'settled'
+                break
             if now - t0 > self.approach_timeout:
                 self.get_logger().warn(f'approach: drone still {err} m from the hover point after '
-                                       f'{self.approach_timeout:g} s (going on)')
+                                       f'{self.approach_timeout:g} s (phase {phase}, going on)')
                 info['timeout'] = True
                 break
             self.wait_sim(0.1)
-        info.update(needed=True, error=None if err is None else round(err, 4), sim_s=round(self.now() - t0, 2))
+        info.update(needed=True, done=done, error=None if err is None else round(err, 4),
+                    offset=None if rel is None else [round(c, 4) for c in rel], sim_s=round(self.now() - t0, 2))
         return q, qyaw, info
 
-    def _px4_start(self, pos, motion_seed, phases, pos_base=None, yaw=None, dyaw=0.0):
-        """Air start of the anchored drone at pos (world; pos_base: its body origin in the level base frame, yaw: its
-        heading, dyaw: relative to the base heading). Returns info for the response."""
+    @staticmethod
+    def _approach_text(px4):
+        """', approach <done> in <s> s, error <m> m' for the reset log (empty without an approach)."""
+        a = (px4 or {}).get('approach')
+        if not a:
+            return ''
+        if not a.get('needed'):
+            return f', no approach (error {a.get("error")} m)'
+        return f', approach {a.get("done")} in {a.get("sim_s")} s, error {a.get("error")} m'
+
+    def _check_start(self, pos_base, q, dyaw=0.0):
+        """Before the episode: PX4 armed, drone position finite and within start_max_error of the hover point q (world;
+        x, y followed to the boat now, height q[2]). Raises otherwise (the reset fails, the next one starts over)."""
+        st = self.px4_state or {}
+        tp = st.get('true_position')
+        if not st.get('armed'):
+            raise RuntimeError(f'drone not ready for the episode: PX4 not armed (mode {st.get("mode")}, '
+                               f'messages {st.get("statustext")})')
+        if tp is None or not all(math.isfinite(c) for c in tp):
+            raise RuntimeError(f'drone not ready for the episode: position {tp}')
+        if pos_base is not None:
+            h, _, _ = self._hover_point_now(pos_base, dyaw)
+            q = [h[0], h[1], q[2]]
+        err = math.dist(tp, q)
+        if err > self.start_max_error:
+            raise RuntimeError(f'drone not ready for the episode: {err:.3g} m from the hover point '
+                               f'(start_max_error {self.start_max_error:g})')
+        return round(err, 4)
+
+    def _px4_start(self, pos, motion_seed, phases, pos_base=None, yaw=None, dyaw=0.0, hover_z=None):
+        """Air start of the anchored drone at pos (world; pos_base: the hover point = its body origin in the level base
+        frame, yaw: its heading, dyaw: relative to the base heading, hover_z: world height of the hover point when pos
+        is the staging point above it). Returns info for the response."""
         t = self.now()
         r = self._px4_call('restart')
         phases['px4_restart'], t = self.now() - t, self.now()
@@ -483,8 +608,9 @@ class SceneNode(Node):
         err = [round(a - b, 4) for a, b in zip(st.get('true_position', p), p)]
         approach = None
         if pos_base is not None and self.approach_tol > 0:
-            p, yaw, approach = self._approach(pos_base, p, yaw, dyaw)
+            p, yaw, approach = self._approach(pos_base, p, yaw, dyaw, hover_z)
             phases['approach'], t = self.now() - t, self.now()
+        start_error = self._check_start(pos_base if self.approach_tol > 0 else None, p, dyaw)
         follow = None
         if self.drone_motion == 'hover':
             ref = self._px4_reference('hover', p, self.hover_preset, motion_seed)
@@ -499,8 +625,8 @@ class SceneNode(Node):
         if self.drone_motion != 'follow' and self.tag_observe:
             follow = self._follow_cmd({'mode': 'observe'})
         return {'px4_run_dir': os.path.basename(r.get('run_dir', '')) if isinstance(r, dict) else None,
-                'release_thrust_n': round(thrust, 3), 'settle_error': err, 'approach': approach, 'drone_ref': ref,
-                'follow': follow}
+                'release_thrust_n': round(thrust, 3), 'settle_error': err, 'approach': approach,
+                'start_error': start_error, 'drone_ref': ref, 'follow': follow}
 
     # ---------------------------------------------------------------- scene
     def mean_base(self):
@@ -546,6 +672,23 @@ class SceneNode(Node):
         x, y, z = pos_base
         return [base[0] + c * x - s * y, base[1] + s * x + c * y, base[2] + z], yaw, base
 
+    def staging(self):
+        """True when the PX4 air start happens above the hover point (stage_lift > 0, approach on)."""
+        return self.drone_mode == 'px4' and self.stage_lift > 0 and self.approach_tol > 0
+
+    def place_drone(self, body, dyaw=0.0):
+        """Spawn anchor + drone for the hover point body (level robot base frame, mean base; heading base yaw + dyaw):
+        at the hover point, or with staging() at the staging point above it. Returns (hover world position, yaw, mean
+        base, spawn world position)."""
+        pos, yaw, base = self.drone_world_pose(body)
+        yaw = _wrap(yaw + dyaw)
+        spawn = list(pos)
+        if self.staging():
+            spawn[2] = base[2] + max(body[2] + self.stage_lift, self.stage_min_z)
+        self._spawn('drone_anchor', ANCHOR_SDF, spawn, yaw)
+        self._spawn('drone', self.drone_sdf, spawn, yaw)
+        return pos, yaw, base, spawn
+
     def _spawn(self, name, sdf, pos, yaw):
         req = SpawnEntity.Request()
         req.entity_factory.name = name
@@ -582,16 +725,20 @@ class SceneNode(Node):
             return
         try:
             body = [float(v) for v in body_from_grasp(self.drone_pos_base, 0.0, self.grasp_offset)]
-            pos, yaw, base = self.drone_world_pose(body)
-            self._spawn('drone_anchor', ANCHOR_SDF, pos, yaw)
-            self._spawn('drone', self.drone_sdf, pos, yaw)
+            pos, yaw, base, spawn = self.place_drone(body)
             self.wait_sim(2.0, until=lambda: self.attached is True)
             if self.drone_mode == 'px4':
                 ph = {}
-                px4 = self._px4_start(pos, self.seed + 1_000_000, ph, body, yaw)
+                px4 = self._px4_start(spawn, self.seed + 1_000_000, ph, body, yaw, hover_z=pos[2])
                 self.get_logger().info(f'PX4 drone flying: {px4}, phases {ph}')
             self._odom_origin()
             self.spawned = True           # only now: /sim/reset and /sim/drone_kill are accepted
+        except RuntimeError as e:
+            # accept /sim/reset anyway: it removes this drone and starts over
+            self._odom_origin()
+            self.spawned = True
+            self.get_logger().error(f'first drone start failed: {e} - call /sim/reset')
+            return
         finally:
             self.busy = False
         self.get_logger().info(
@@ -604,12 +751,20 @@ class SceneNode(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def wait_sim(self, sec, until=None):
-        """Wait sec sim seconds (or until until() is true). Returns True if until() became true."""
+        """Wait sec sim seconds (or until until() is true). Returns True if until() became true. Sim time standing
+        still for stall_timeout wall seconds raises (a drone wedged in the arm once stopped Gazebo: the reset waited
+        forever, 2026-12-28)."""
         t0 = self.now()
+        t_last, w_last = t0, time.time()
         while rclpy.ok() and self.now() - t0 < sec:
             if until is not None and until():
                 return True
             time.sleep(0.005)
+            t = self.now()
+            if t != t_last:
+                t_last, w_last = t, time.time()
+            elif self.stall_timeout > 0 and time.time() - w_last > self.stall_timeout:
+                raise RuntimeError(f'sim time stalled at {t:.3f} s for {self.stall_timeout:g} s wall (Gazebo stuck?)')
         return until is not None and until()
 
     def _hold(self, on):
@@ -754,19 +909,17 @@ class SceneNode(Node):
             # 4. new hover position, 5. spawn
             px4 = None
             if self.drone_mode == 'none':
-                name = target = offset = pos_base = pos = yaw = attached = None
+                name = target = offset = pos_base = pos = yaw = attached = spawn = None
                 base, _ = self.mean_base()
             else:
                 name, target, offset, pos_base = draw['name'], draw['target'], draw['jitter'], draw['body']
-                pos, yaw, base = self.drone_world_pose(pos_base)
-                yaw = _wrap(yaw + draw['dyaw'])
-                self._spawn('drone_anchor', ANCHOR_SDF, pos, yaw)
-                self._spawn('drone', self.drone_sdf, pos, yaw)
+                pos, yaw, base, spawn = self.place_drone(pos_base, draw['dyaw'])
                 attached = self.wait_sim(2.0, until=lambda: self.attached is True)
                 phases['spawn_drone'], t = self.now() - t, self.now()
             if self.drone_mode == 'px4':
                 # hover sine seed: reset seed + 1,000,000 (Isaac Sim sim_reset)
-                px4 = self._px4_start(pos, self.seed + k + 1_000_000, phases, pos_base, yaw, draw['dyaw'])
+                px4 = self._px4_start(spawn, self.seed + k + 1_000_000, phases, pos_base, yaw, draw['dyaw'],
+                                      hover_z=pos[2])
                 t = self.now()
             # 6. commands again
             self._hold(False)
@@ -781,6 +934,7 @@ class SceneNode(Node):
                     'drone_yaw_offset_deg': None if draw is None else round(math.degrees(draw['dyaw']), 3),
                     'drone_labels': draw and draw['labels'], 'drone_motion': draw and draw['motion'],
                     'drone_world': r5(pos), 'drone_yaw': None if yaw is None else round(yaw, 5),
+                    'drone_spawn_world': r5(spawn),
                     'mean_robot_base': [round(v, 5) for v in base],
                     'init_pose': self.init_pose, 'drone_attached': attached,
                     'phases': {k2: round(v, 3) for k2, v in phases.items()},
@@ -793,6 +947,7 @@ class SceneNode(Node):
                                       f'drone {name}' + (f' (group {draw["group"]})' if draw['group'] else '')
                                       + f' grasp point {info["drone_grasp_base"]} yaw {info["drone_yaw_offset_deg"]} deg'
                                       + f' -> body {info["drone_pos_base"]}, labels {info["drone_labels"]}')
+                                   + self._approach_text(px4)
                                    + f', {info["sim_s"]} s sim')
         except Exception as e:  # noqa: BLE001  report, keep the hold on (no commands until a reset succeeds)
             res.success = False

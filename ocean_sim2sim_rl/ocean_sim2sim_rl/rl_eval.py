@@ -121,6 +121,8 @@ def main(argv=None):
     ap.add_argument('--seed', type=int, default=0, help='measurement seed of placement i = seed + i')
     ap.add_argument('--settle', type=float, default=1.0, help='sim seconds between /sim/reset and /rl/start')
     ap.add_argument('--timeout', type=float, default=60.0, help='wall seconds per episode')
+    ap.add_argument('--reset-tries', type=int, default=5,
+                    help='failed /sim/reset calls in a row before giving up (the scene starts the drone over each time)')
     ap.add_argument('--out', default='', help='JSON lines file (appended)')
     a = ap.parse_args(remove_ros_args(argv if argv is not None else sys.argv)[1:])
     conditions = [c.strip() for c in a.conditions.split(',') if c.strip()]
@@ -149,11 +151,13 @@ def main(argv=None):
                 else:
                     scene.update(drone_point='', drone_groups=groups)
                 node.set_params(node.set_scene, **scene)
-                while True:
+                for attempt in range(1, a.reset_tries + 1):
                     r = node.call(node.reset, Trigger.Request())
                     if r.success:
                         break
-                    node.get_logger().warn(f'/sim/reset refused: {r.message}')
+                    node.get_logger().warn(f'/sim/reset failed ({attempt}/{a.reset_tries}): {r.message}')
+                    if attempt == a.reset_tries:
+                        raise RuntimeError(f'/sim/reset failed {a.reset_tries} times in a row: {r.message}')
                     node.sleep_sim(2.0)
                 info = json.loads(r.message)
                 node.sleep_sim(a.settle)

@@ -98,7 +98,9 @@ Isaac Sim `sim_reset.EpisodeReset` 과 같은 순서. 한 번에 sim 약 2.7 s (
    - `use_drone_targets: true` (기본): `drone_targets_base` 25 점 (Isaac Sim `drone_targets_base`) 을 섞어 **한 바퀴씩** 고른다
    - `false`: `drone_pos_base` ± 오프셋
    - 섞는 순서 = `seed` 와 바퀴 번호, 오프셋 = `seed` + 리셋 번호 → **같은 seed = 같은 순서·위치** (`seed: -1` 이면 시작 시각)
-5. 그 위치 (평균 로봇 베이스 기준, 4 장) 에 앵커 + 드론 생성, `attached` 확인
+5. 그 위치 (평균 로봇 베이스 기준, 4 장) 에 앵커 + 드론 생성, `attached` 확인. PX4 드론 (`drone_mode:=px4`) 은 그 위
+   **대기점**에 만들어 공중 시작한 뒤 hover 점으로 데려가고, 시작 검사를 통과해야 리셋 성공
+   ([`drone_px4.md`](drone_px4.md) 3 장; 대기점이 없으면 보트가 떠밀리고 오르내리는 동안 팔이 묶인 드론을 쳤다)
 6. hold 해제, 그리퍼 목표 = 열림 (0)
 
 실패하면 `success=False` + 이유, hold 는 켜진 채 (다음 리셋이 성공할 때까지 명령 무시, Isaac Sim 과 같음).
@@ -112,6 +114,11 @@ Isaac Sim `sim_reset.EpisodeReset` 과 같은 순서. 한 번에 sim 약 2.7 s (
 | `hover_preset` | mid (launch `hover_preset`). `drone_motion:=hover` 의 호버 흔들림 small / mid / big. 다음 리셋부터 쓰므로 실행 중에 바꿀 수 있다 |
 | `follow_mode` | hold (launch `follow_mode`). `drone_motion:=follow` 의 hold / sweep_y / sweep_x. 다음 리셋부터 쓰므로 실행 중에 바꿀 수 있다 |
 | `drone_offset` | 0.03 m |
+| `stage_lift`, `stage_min_z`, `stage_descent_speed` | 0.30 m, 1.25 m, 0.3 m/s. PX4 공중 시작 높이 = max(hover 점 + `stage_lift`, 로봇 base 위 `stage_min_z`), 그 뒤 하강 속도. `stage_lift` 0 = hover 점에서 (2026-12-29 이전) |
+| `approach_tol`, `approach_timeout` | 0.05 m, 30 s. PX4 접근: 이 오차 안에 0.5 s 머물면 끝, 최대 시간 |
+| `approach_settle_speed`, `approach_settle_window`, `approach_max_error` | 0.02 m/s, 2 s, 0.08 m. 접근의 "안정" 끝: 이 시간 동안 hover 점에 대해 이 속도보다 덜 움직이고 평균 오차가 이보다 작음 (꾸준한 바람) |
+| `start_max_error` | 0.5 m. 에피소드 시작 전 PX4 armed + 드론이 hover 점에서 이 거리 안, 아니면 리셋 실패 |
+| `stall_timeout` | 30 s (실제 시간). scene 이 기다리는 동안 sim 시간이 이만큼 멈추면 리셋 실패 (0 = 끝없이 기다림) |
 | `use_drone_targets` | true |
 | `drone_target_names`, `drone_targets_base` | 25 점 (이름 = base cm, 예 `x45_y-20_z70`) |
 
