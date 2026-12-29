@@ -11,6 +11,9 @@ Only files without Isaac Lab imports are copied, byte for byte after a header th
       image student network (TokenAttentionModel, StudentModel; RSL-RL 5.5 + tensordict, no Isaac Lab)
   src/drone_grasp_rl/tasks/grasp_v2/mdp/predictor.py  ->  ocean_sim2sim_rl/isaac_rl/predictor.py
       online AR base predictor (pure torch) of the student's future inputs
+  src/drone_grasp_rl/tasks/grasp_v2/data/grasp_quality_v2.pt  ->  ocean_sim2sim_rl/isaac_rl/grasp_quality_v2.pt
+      grasp quality network of the student's candidate tokens (binary: copied byte for byte, source and commit in
+      isaac_rl/SOURCES.txt)
 
 The rest of the policy loop (measurement models, safety filter, judge) uses Isaac Lab tensors there and is ported by
 hand in ocean_sim2sim_rl (each function names its source). Do not edit the copied files: when drone_grasp_rl changes
@@ -27,7 +30,8 @@ from pathlib import Path
 FILES = {'src/drone_grasp_rl/tasks/grasp_v2/kinematics.py': 'isaac_kinematics.py',
          'src/drone_grasp_rl/rl/models.py': 'isaac_rl/models.py',
          'src/drone_grasp_rl/rl/student_models.py': 'isaac_rl/student_models.py',
-         'src/drone_grasp_rl/tasks/grasp_v2/mdp/predictor.py': 'isaac_rl/predictor.py'}
+         'src/drone_grasp_rl/tasks/grasp_v2/mdp/predictor.py': 'isaac_rl/predictor.py',
+         'src/drone_grasp_rl/tasks/grasp_v2/data/grasp_quality_v2.pt': 'isaac_rl/grasp_quality_v2.pt'}
 PKG_DIR = Path(__file__).resolve().parents[1] / 'ocean_sim2sim_rl'
 MARK = '# --- copied file below, unchanged ---\n'
 
@@ -61,18 +65,30 @@ def main():
     a = ap.parse_args()
     src = Path(a.source).expanduser().resolve()
     bad = 0
+    binaries = []
     for rel, name in FILES.items():
         s, d = src / rel, PKG_DIR / name
         if not s.is_file():
             sys.exit(f'{s} missing (is --source a drone_grasp_rl checkout?)')
-        same = d.is_file() and body(d) == s.read_text()
+        text = s.suffix == '.py'
+        same = d.is_file() and (body(d) == s.read_text() if text else d.read_bytes() == s.read_bytes())
         if a.check:
             print(f'{name}: {"same as" if same else "DIFFERENT from"} {rel}')
             bad += not same
             continue
         d.parent.mkdir(exist_ok=True)
-        d.write_text(header(rel, git_info(src, rel)) + s.read_text())
+        if text:
+            d.write_text(header(rel, git_info(src, rel)) + s.read_text())
+        else:
+            d.write_bytes(s.read_bytes())
+            binaries.append((d, rel))
         print(f'{name} <- {rel} ({git_info(src, rel)})')
+    for d, rel in binaries:
+        note = d.parent / 'SOURCES.txt'
+        lines = [ln for ln in (note.read_text().splitlines() if note.is_file() else []) if not ln.startswith(d.name)]
+        lines.append(f'{d.name}: drone_grasp_rl {rel} ({git_info(src, rel)}), copied byte for byte by '
+                     'scripts/import_isaac_rl.py; BSD-3-Clause (drone_grasp_rl LICENSE)')
+        note.write_text('\n'.join(sorted(lines)) + '\n')
     sys.exit(1 if bad else 0)
 
 

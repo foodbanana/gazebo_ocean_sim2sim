@@ -1,0 +1,1 @@
+grasp_quality_v2.pt: drone_grasp_rl src/drone_grasp_rl/tasks/grasp_v2/data/grasp_quality_v2.pt (commit e8a15b2), copied byte for byte by scripts/import_isaac_rl.py; BSD-3-Clause (drone_grasp_rl LICENSE)
