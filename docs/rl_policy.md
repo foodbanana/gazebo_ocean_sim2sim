@@ -110,10 +110,12 @@ Not covered yet: the random parts of the measurement models are compared line by
 ## 5. Running in Gazebo
 
 The node needs the boat and drone ground truth (`ground_truth:=true`) and the 120 Hz joint stream
-(`arm_command:=stream`):
+(`arm_command:=stream`). Both terminals need the venv (README: `source /opt/ros/jazzy/setup.bash && source
+~/vrx_ws/.venv/bin/activate && source ~/vrx_ws/install/setup.bash`): without it the scene's PX4 bridge cannot import
+`pymavlink` and exits at once (no PX4 drone, no transmitter).
 
 ```bash
-# terminal 1: the scene
+# terminal 1 (venv active): the scene
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py ground_truth:=true arm_command:=stream drone_motion:=static
 # terminal 2 (venv active): the policy node
 ros2 run ocean_sim2sim_rl rl_policy_node --ros-args -p checkpoint:=<run>/model_<n>.pt \
@@ -167,7 +169,7 @@ The same two terminals and keys; only the drone is flown by the Radiolink transm
 by the scene in terminal 1, `docs/teleop.md`) instead of a scripted motion:
 
 ```bash
-# terminal 1 (the Pico is found automatically; rc_port:=/dev/ttyACM0 to give it)
+# terminal 1 (venv active; the Pico is found automatically; rc_port:=/dev/ttyACM0 to give it)
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py ground_truth:=true arm_command:=stream drone_motion:=rc
 # terminal 2: as above
 ```
@@ -695,7 +697,7 @@ from the run's `agent.yaml` as RSL-RL builds it; it needs `rsl-rl-lib` 5.5.1 and
 ### Running it
 
 ```bash
-# terminal 1: the scene with the student camera (128 x 96 RGB-D on the wrist, section "Camera" below)
+# terminal 1 (venv active): the scene with the student camera (128 x 96 RGB-D on the wrist, section "Camera" below)
 ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py ground_truth:=true arm_command:=stream drone_motion:=static \
     student_camera:=true
 # terminal 2: the node takes the student checkpoint like a teacher's
