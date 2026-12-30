@@ -2,7 +2,7 @@
 
 Checkpoint: ``model_<n>.pt`` of a teacher (``OnPolicyRunner``: ``actor_state_dict`` = ``MLPModel``, ``obs_normalizer``
 empirical mean / std, ``mlp`` Linear-ELU-...-Linear, Gaussian ``distribution.std_param``) or of an image student
-(``DistillationRunner``: ``student_state_dict`` = drone_grasp_rl's ``StudentModel``, :mod:`.student_policy`). The
+(``DistillationRunner``: ``student_state_dict`` = one of drone_grasp_rl's student models, :mod:`.student_policy`). The
 policy runs deterministically (the mean), as drone_grasp_rl's evaluation (``runner.get_inference_policy``).
 
 Settings: the run folder ``<run>/params/env.yaml`` (written by Isaac Lab at the start of training) has the observation
@@ -131,7 +131,7 @@ class Checkpoint:
     def summary(self):
         names = [k for k, _ in self.policy_terms()]
         net = (f'actor {self.actor.num_obs} -> {self.actor.num_actions}, terms {names}' if self.kind == 'teacher' else
-               f'image student {dict(self.student.shapes)} -> {self.student.num_actions} (GRU), teacher terms '
-               f'{names}')
+               f'image student {self.student.model_name} {dict(self.student.shapes)} -> {self.student.num_actions}, '
+               f'teacher terms {names}')
         return (f'{self.run_name}/{self.path.name} (iteration {self.iteration}): {net}, policy {1 / self.step_dt:.0f} '
                 f'Hz, physics {1 / self.physics_dt:.0f} Hz, episode {self.episode_length_s:.0f} s')

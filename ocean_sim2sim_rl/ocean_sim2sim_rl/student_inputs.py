@@ -1,5 +1,6 @@
-"""The image student's input groups (``student_policy.GROUPS``) for one Gazebo environment, from the teacher's actor
-input parts (:class:`.agent.Agent`), the base measurement, and the wrist RGB-D image.
+"""The image student's input groups (those of ``student_policy.GROUPS`` the run's student reads) for one Gazebo
+environment, from the teacher's actor input parts (:class:`.agent.Agent`), the base measurement, and the wrist RGB-D
+image.
 
 Sources (drone_grasp_rl, ported line by line for batch size 1; what differs is only where the inputs come from):
 
@@ -479,7 +480,10 @@ def _group_terms(group, term_funcs):
 
 
 class StudentInputs:
-    """The five groups of one episode from the run's env.yaml (``observations``) and the teacher parts of each step.
+    """The student's groups of one episode (those in ``shapes``: :func:`.student_policy.group_shapes`) from the run's
+    env.yaml (``observations``) and the teacher parts of each step. The predictor runs only when its output is read
+    (``student_future``, a ``future`` slot in ``student``, or the candidate tokens), the candidate tokens only for
+    ``student_memory`` (tasks ``-Student`` keep both in the env, but candidates 9 and 7-R do not read them).
 
     ``term_funcs``: the teacher term functions ocean_sim2sim_rl knows (agent.TERM_FUNCS)."""
 
@@ -487,32 +491,45 @@ class StudentInputs:
         obs = env_cfg['observations']
         self.student_terms = _group_terms(obs['student'], term_funcs)
         self.history_terms = _group_terms(obs['student_history'], term_funcs)
-        fut = _group_terms(obs['student_future'], term_funcs)
-        if len(fut) != 1 or fut[0][1] != 'future':
-            raise ValueError(f'student_future group {fut}: expected one predicted_future slice')
-        self.future_slice = fut[0][2:4]
-        pred = obs['predictor']['future']
-        if pred['func'] != 'drone_grasp_rl.tasks.grasp_v2.mdp.future:predicted_future':
-            raise ValueError(f'predictor {pred["func"]} not supported')
-        mem = obs['student_memory']['tokens']
-        if mem['func'] != 'drone_grasp_rl.tasks.grasp_v2.mdp.memory:candidate_tokens' or (mem.get('params') or {}):
-            raise ValueError(f'student_memory {mem["func"]} {mem.get("params")} not supported')
+        self.future_slice = None
+        if 'student_future' in shapes:
+            fut = _group_terms(obs['student_future'], term_funcs)
+            if len(fut) != 1 or fut[0][1] != 'future':
+                raise ValueError(f'student_future group {fut}: expected one predicted_future slice')
+            self.future_slice = fut[0][2:4]
+        # the candidate tokens read the predictor output too
+        uses_future = (self.future_slice is not None or 'student_memory' in shapes
+                       or any(p == 'future' for _, p, *_ in self.student_terms + self.history_terms))
+        self.predictor = None
+        if uses_future:
+            pred = obs['predictor']['future']
+            if pred['func'] != 'drone_grasp_rl.tasks.grasp_v2.mdp.future:predicted_future':
+                raise ValueError(f'predictor {pred["func"]} not supported')
+            self.predictor = BasePredictor(pred.get('params'), dt, stabilize)
+        self.memory = None
+        if 'student_memory' in shapes:
+            mem = obs['student_memory']['tokens']
+            if mem['func'] != 'drone_grasp_rl.tasks.grasp_v2.mdp.memory:candidate_tokens' or (mem.get('params') or {}):
+                raise ValueError(f'student_memory {mem["func"]} {mem.get("params")} not supported')
+            self.memory = CandidateTokens(dt)
         img = obs['student_image']['image']
         if img['func'] not in IMAGE_FUNCS:
             raise ValueError(f'student_image {img["func"]} not supported')
         steps = {h for *_, h in self.history_terms}
         if len(steps) != 1 or 0 in steps:
             raise ValueError(f'student_history terms {self.history_terms}: one common history length expected')
-        self.predictor = BasePredictor(pred.get('params'), dt, stabilize)
-        self.memory = CandidateTokens(dt)
         self.history = History(steps.pop())
         self.shapes = shapes
         self.image_hw = tuple(shapes['student_image'][1:])
+        self.future = None
 
     def reset(self, predictor_hist=None):
-        self.predictor.reset(predictor_hist)
-        self.memory.reset()
+        if self.predictor is not None:
+            self.predictor.reset(predictor_hist)
+        if self.memory is not None:
+            self.memory.reset()
         self.history.reset()
+        self.future = None
 
     @staticmethod
     def _cat(parts, terms):
@@ -520,18 +537,24 @@ class StudentInputs:
 
     def step(self, parts, channels, image):
         """parts: the teacher's actor input parts of the step (agent.Agent.parts), channels (1, 6) base channels,
-        image (4, H, W) -> {group: tensor without the batch dimension}, the predictor output in ``self.future``."""
-        fut = self.predictor.step(channels, parts['tcp_pos'], parts['drone'])
-        parts = dict(parts, future=fut)
-        a, b = self.future_slice
-        mem = self.memory.step(parts['drone'].float(), fut, parts['base'].float(), parts['gripper_yaw'].float(),
-                               parts['tcp_pos'].float(), parts['tcp_target'].float())
+        image (4, H, W) -> {group: tensor without the batch dimension} for the groups in ``shapes``, the predictor
+        output (None without a predictor) in ``self.future``."""
         img = torch.as_tensor(image, dtype=torch.float32)
         if tuple(img.shape) != tuple(self.shapes['student_image']):
             raise ValueError(f'student image {tuple(img.shape)}, the student takes {self.shapes["student_image"]}')
+        fut = None
+        if self.predictor is not None:
+            fut = self.predictor.step(channels, parts['tcp_pos'], parts['drone'])
+            parts = dict(parts, future=fut)
+        out = {'student': self._cat(parts, self.student_terms)[0],
+               'student_history': self.history.push(self._cat(parts, self.history_terms)),
+               'student_image': img}
+        if self.future_slice is not None:
+            a, b = self.future_slice
+            out['student_future'] = fut[0, a:b]
+        if self.memory is not None:
+            out['student_memory'] = self.memory.step(parts['drone'].float(), fut, parts['base'].float(),
+                                                     parts['gripper_yaw'].float(), parts['tcp_pos'].float(),
+                                                     parts['tcp_target'].float())[0]
         self.future = fut
-        return {'student': self._cat(parts, self.student_terms)[0],
-                'student_history': self.history.push(self._cat(parts, self.history_terms)),
-                'student_future': fut[0, a:b],
-                'student_image': img,
-                'student_memory': mem[0]}
+        return {g: out[g] for g in self.shapes}

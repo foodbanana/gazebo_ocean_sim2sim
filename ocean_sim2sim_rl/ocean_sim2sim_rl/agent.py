@@ -12,7 +12,7 @@ fails at the start instead of feeding the policy a wrong input.
 
 Image student runs (:mod:`.student_policy`): the same teacher terms (the ``policy`` group of the run), plus the
 student's groups built from them, the base channels and the wrist RGB-D image (:mod:`.student_inputs`); the network
-keeps a GRU state over the episode.
+keeps a recurrent state (GRU, or the past frame tokens) over the episode.
 """
 import math
 
@@ -100,13 +100,16 @@ class Agent:
     # -- episode -------------------------------------------------------------------------------------------------
     @property
     def predictor_length(self):
-        """Image student: policy steps of the predictor history :meth:`reset` takes (``pred_poses``), else 0."""
-        return self.student.predictor.history_length if self.student is not None else 0
+        """Image student with a predictor: policy steps of the predictor history :meth:`reset` takes (``pred_poses``),
+        else 0."""
+        pred = self.student.predictor if self.student is not None else None
+        return pred.history_length if pred is not None else 0
 
     @property
     def predictor_lag(self):
         """[s] Age of the predictor history's newest sample (future.py base_lag)."""
-        return float(self.student.predictor.p['base_lag']) if self.student is not None else 0.0
+        pred = self.student.predictor if self.student is not None else None
+        return float(pred.p['base_lag']) if pred is not None else 0.0
 
     def reset(self, q, gripper_angle, base_in_rest, base_past=None, seed=None, pred_poses=None, pred_imu=None):
         """New episode: measured arm joints (1, J), gripper angle, base pose in the rest frame ((1, 3), (1, 4)), the
@@ -127,7 +130,7 @@ class Agent:
         self.judge.reset(gripper_angle)
         self.term.reset()
         if self.student is not None:
-            hist = (None if pred_poses is None else
+            hist = (None if pred_poses is None or self.student.predictor is None else
                     student_inputs.predictor_history(self.base, pred_poses, pred_imu))
             self.student.reset(hist)
             self.ck.student.reset()

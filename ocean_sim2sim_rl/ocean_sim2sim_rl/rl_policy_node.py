@@ -21,12 +21,13 @@ marker -> solvePnP -> drone pose, with the joints at the image's capture time; o
 reaches the policy step after it was processed (sim time). With the model source the ArUco estimate runs alongside
 (aruco_shadow) and is logged, so both can be compared on the same trajectory.
 
-Image student checkpoints (drone_grasp_rl DistillationRunner, StudentModel): the scene needs student_camera:=true
-(128 x 96 RGB-D, /cam/wrist/student/image + depth_image). Each policy step takes the frame of its tick (the newest
-with a stamp up to the tick, waiting up to image_wait [s wall] for one no older than image_tolerance [s]), and the
-student's predictor gets the last 8 s of the base before the episode (ocean_sim2sim_rl.student_inputs). image_aug:=train
-puts drone_grasp_rl's training augmentation on the student image (color, pixel noise, blur, depth noise, holes,
-occluding rectangles; no background replacement), drawn per episode seed; off by default.
+Image student checkpoints (drone_grasp_rl DistillationRunner: StudentModel, FrameAttentionModel = candidate 9 or
+CnnGruModel = candidate 7-R): the scene needs student_camera:=true (128 x 96 RGB-D, /cam/wrist/student/image +
+depth_image). Each policy step takes the frame of its tick (the newest with a stamp up to the tick, waiting up to
+image_wait [s wall] for one no older than image_tolerance [s]), and the student's predictor (StudentModel runs) gets
+the last 8 s of the base before the episode (ocean_sim2sim_rl.student_inputs). image_aug:=train puts drone_grasp_rl's
+training augmentation on the student image (color, pixel noise, blur, depth noise, holes, occluding rectangles; no
+background replacement), drawn per episode seed; off by default.
 
 Topics in:  /robot_description, /joint_state_broadcaster/joint_states, /sim/boat_ground_truth,
             /sim/drone_ground_truth, /sim/robot_contacts (drone contact forces), /protective_stop,
@@ -160,7 +161,7 @@ class RlPolicyNode(Node):
         self.view_rate = float(p('wrist_view_rate', 15.0).value)
         self.view_width = int(p('wrist_view_width', 640).value)
         self.view_t = 0.0
-        # image student (checkpoint of a StudentModel run): wrist RGB-D frames of the student camera
+        # image student (checkpoint of a student model run): wrist RGB-D frames of the student camera
         self.st_image_topic = str(p('student_image_topic', '/cam/wrist/student/image').value)
         self.st_depth_topic = str(p('student_depth_topic', '/cam/wrist/student/depth_image').value)
         self.image_wait = float(p('image_wait', 0.5).value)            # [s wall] wait for the frame of a policy step
@@ -771,9 +772,9 @@ class RlPolicyNode(Node):
         return img
 
     def _predictor_past(self, ns, rest):
-        """Image student: (poses (L, 7), imu (L, 4) or None) of the predictor history at an episode start: one per
-        policy step ending base_lag before tick ns, the true base pose in the rest frame and the IMU estimate (older
-        than the record: its oldest sample)."""
+        """Image student with a predictor: (poses (L, 7), imu (L, 4) or None) of the predictor history at an episode
+        start: one per policy step ending base_lag before tick ns, the true base pose in the rest frame and the IMU
+        estimate (older than the record: its oldest sample)."""
         ag = self.agent
         n, stride = ag.predictor_length, self.decimation
         lag = round(ag.predictor_lag / self.ck.physics_dt)
@@ -823,7 +824,7 @@ class RlPolicyNode(Node):
         seed = self.episode_seed if self.episode_seed >= 0 else self.seed + 1000 * self.episodes_done
         if self.img_aug is not None:
             self.img_aug.reset(seed)
-        pred_poses, pred_imu = self._predictor_past(ns, rest) if self.is_student else (None, None)
+        pred_poses, pred_imu = self._predictor_past(ns, rest) if ag.predictor_length else (None, None)
         ag.reset(s.q, s.gripper_angle, base_in_rest, past, seed=seed, pred_poses=pred_poses, pred_imu=pred_imu)
         drone_b = rot.quat_apply_inverse(s.base_quat, s.drone_pos - s.base_pos)[0]
         self.episode = ep = {
@@ -905,7 +906,7 @@ class RlPolicyNode(Node):
                           'shadow': None if ag.shadow_out is None else ag.shadow_out[0].tolist(),
                           'student': None if ag.student is None else {
                               'img_age_ms': round(ep['img_age'][-1] * 1000, 2) if ep['img_age'] else None,
-                              'future': ag.student.future[0].tolist()},
+                              'future': None if ag.student.future is None else ag.student.future[0].tolist()},
                           'imu': None if self.imu_est is None else {k: (float(v) if np.isscalar(v) else
                                                                         [float(x) for x in v])
                                                                     for k, v in self.imu_est.output().items()

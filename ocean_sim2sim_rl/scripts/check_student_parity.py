@@ -2,7 +2,9 @@
 """Image student parity with drone_grasp_rl: replay a parity dump (``scripts/parity_dump_v2.py`` there) through
 ocean_sim2sim_rl's student loader and compare.
 
-  network   the recorded five input groups -> StudentActor (GRU 0 at each episode start) -> actions and GRU state
+  network   the recorded input groups the student reads -> StudentActor (recurrent state 0 at each episode start)
+            -> actions, and the recurrent state where the dump has it (``gru_h_out``: StudentModel / CnnGruModel GRU;
+            ``frame_buf_out``: FrameAttentionModel past frame tokens)
   inputs    (with --inputs) the student groups rebuilt by ocean_sim2sim_rl from the recorded teacher columns and
             frames (student_inputs.py) against the recorded groups
 
@@ -15,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ocean_sim2sim_rl.student_policy import GROUPS, load_student
+from ocean_sim2sim_rl.student_policy import load_student
 
 
 def main():
@@ -36,21 +38,26 @@ def main():
     for f in files:
         z = np.load(f)
         actor.reset()
-        da = dh = 0.0
+        da, dh = 0.0, None
         acts = []
         for t in range(len(z['actions'])):
-            act = actor.step({k: z[k][t] for k in GROUPS}).numpy()
+            act = actor.step({k: z[k][t] for k in actor.groups}).numpy()
             acts.append(act)
             da = max(da, float(np.abs(act - z['actions'][t]).max()))
-            h = actor.hidden
-            if h is not None:
-                dh = max(dh, float(np.abs(h.numpy().reshape(-1) - z['gru_h_out'][t].reshape(-1)).max()))
+            h, key = actor.hidden, None
+            if isinstance(h, tuple):
+                h, key = h[0], 'frame_buf_out'
+            elif h is not None:
+                key = 'gru_h_out'
+            if key in z:
+                dh = max(dh or 0.0, float(np.abs(h.numpy().reshape(-1) - z[key][t].reshape(-1)).max()))
         acts = np.array(acts)
         ratio = float((np.abs(acts - z['actions']).max(0) / (a.rtol * np.abs(z['actions']).max(0))).max())
         flips = int(((acts[:, 3] < close_thr) != (z['actions'][:, 3] < close_thr)).sum())
         worst = max(worst, ratio + (flips > 0) * 1e9)
         print(f'{f.name}: {len(z["actions"])} steps, max |action diff| {da:.2e} ({ratio:.2f} of the tolerance), '
-              f'gripper close decision changed {flips}x, max |GRU state diff| {dh:.2e}, '
+              f'gripper close decision changed {flips}x, max |recurrent state diff| '
+              f'{"not in the dump" if dh is None else f"{dh:.2e}"}, '
               f'|action| max per channel {np.abs(z["actions"]).max(0).round(2).tolist()}')
     ok = worst <= 1.0
     print(f'network: {"PASS" if ok else "FAIL"} (worst {min(worst, 999):.2f} of rtol {a.rtol:g} x channel size)')

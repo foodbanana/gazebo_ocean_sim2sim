@@ -2,9 +2,9 @@
 """Image student inputs: ocean_sim2sim_rl's ports (student_inputs.py) against drone_grasp_rl.
 
   dump      drone_grasp_rl's parity dump (scripts/parity_dump_v2.py there): from the recorded teacher input columns
-            (policy group) and the recorded predictor output, rebuild student, student_history, student_future,
-            student_memory (candidate tokens with the quality network) and student_image (from the raw renders), and
-            compare with the recorded groups
+            (policy group) and the recorded predictor output, rebuild the groups the student reads (student,
+            student_history, student_image from the raw renders, and for StudentModel runs student_future and
+            student_memory with the quality network), and compare with the recorded groups
   predictor the predictor slot (BasePredictor) against drone_grasp_rl's own future.predicted_future, run here with
             stand-ins for the Isaac Lab managers, on the same synthetic base motion, TCP path and marker estimates
             (losses, ages): its history at an episode start comes from the simulation's motion command (warm start),
@@ -38,9 +38,10 @@ def check_dump(run, tol):
     agent = load_yaml(run / 'params' / 'agent.yaml')
     lay = json.loads((run / 'parity' / 'layout.json').read_text())
     dt = float(lay['step_dt'])
-    ck = torch.load(run / 'model_1499.pt', map_location='cpu', weights_only=False) if (run / 'model_1499.pt').is_file() \
-        else None
-    shapes = group_shapes(agent, ck['student_state_dict']) if ck else None
+    cks = sorted(run.glob('model_*.pt'), key=lambda p: int(p.stem.split('_')[1]))
+    if not cks:
+        sys.exit(f'no model_*.pt in {run}')
+    shapes = group_shapes(agent, torch.load(cks[-1], map_location='cpu', weights_only=False)['student_state_dict'])
     stab = bool(env['actions']['arm_action']['stabilize'])
     inp = si.StudentInputs(env, dt, stab, TERM_FUNCS, shapes)
     cols, i = {}, 0
@@ -51,21 +52,26 @@ def check_dump(run, tol):
     files = sorted((run / 'parity').glob('env*_ep*.npz'))
     for f in files:
         z = np.load(f)
-        inp.memory.reset()
+        if inp.memory is not None:
+            inp.memory.reset()
         inp.history.reset()
         T = len(z['actions'])
-        diffs = {k: 0.0 for k in ('student', 'student_history', 'student_future', 'student_memory', 'student_image')}
+        diffs = {k: 0.0 for k in inp.shapes}
         for t in range(T):
             pol = torch.as_tensor(z['policy'][t:t + 1])
             parts = {k: pol[:, s] for k, s in cols.items()}
-            fut = torch.as_tensor(z['predictor'][t:t + 1])
-            parts['future'] = fut
-            a, b = inp.future_slice
-            got = {'student': inp._cat(parts, inp.student_terms)[0],
-                   'student_history': inp.history.push(inp._cat(parts, inp.history_terms)),
-                   'student_future': fut[0, a:b],
-                   'student_memory': inp.memory.step(parts['drone'], fut, parts['base'], parts['gripper_yaw'],
-                                                     parts['tcp_pos'], parts['tcp_target'])[0]}
+            got = {}
+            if inp.predictor is not None:
+                fut = torch.as_tensor(z['predictor'][t:t + 1])
+                parts['future'] = fut
+                if inp.future_slice is not None:
+                    a, b = inp.future_slice
+                    got['student_future'] = fut[0, a:b]
+                if inp.memory is not None:
+                    got['student_memory'] = inp.memory.step(parts['drone'], fut, parts['base'], parts['gripper_yaw'],
+                                                            parts['tcp_pos'], parts['tcp_target'])[0]
+            got['student'] = inp._cat(parts, inp.student_terms)[0]
+            got['student_history'] = inp.history.push(inp._cat(parts, inp.history_terms))
             for k, v in got.items():
                 diffs[k] = max(diffs[k], float((v.numpy() - z[k][t]).__abs__().max()))
         for j, t in enumerate(z['raw_steps']):

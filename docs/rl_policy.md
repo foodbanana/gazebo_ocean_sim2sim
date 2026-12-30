@@ -29,7 +29,8 @@ drone_grasp_rl (branch `feat/grasp-task`):
 
 The actor input terms must be exactly the known v2 terms (`agent.TERMS`), in the run's order. Any other term (for
 example the `future` slot of older teachers) stops the start instead of giving the policy a wrong input. Image
-students (drone_grasp_rl `StudentModel`) have their own modules (`student_policy.py`, `student_inputs.py`, section 14).
+students (drone_grasp_rl `StudentModel`, `FrameAttentionModel`, `CnnGruModel`) have their own modules
+(`student_policy.py`, `student_inputs.py`, section 14).
 
 ## 2. Inputs compared
 
@@ -59,6 +60,7 @@ The checkpoint is not part of this repository. Give the path of `model_<n>.pt`; 
 | `drone_grasp_v2_rb10/2026-12-26_08-51-55_ft_t9_cont/model_3398.pt` | Stab-Yaw-NoFuture | teacher t9 + 400 iterations. Trained without gripper occlusion (`realistic` off) |
 | `server_copies/v2_rvi_teacher/model_2999.pt` | Stab-Yaw-NoFuture | teacher trained with the realistic view (`realistic: all`: finger occlusion, detection table); otherwise the same settings as t9 (env.yaml diff: only `realistic`, `num_envs`, paths). Section 13 |
 | `server_copies/v2_rvii_augmd/model_1499.pt` | Stab-Yaw-StudentF-NoFutTeacher-Aruco | image student (distillation, `StudentModel`): wrist RGB-D 128 x 96, predictor slot, grasp candidate tokens, GRU. Needs `student_camera:=true`. Section 14 |
+| `server_copies/v2_rvi_augmd/model_1499.pt` | Stab-Yaw-StudentF-NoFutTeacher-Aruco | the same student method distilled from `v2_rvi_teacher` (`realistic: all` for the teacher too; env.yaml diff: only `realistic`). Section 14 |
 
 ## 4. Offline parity check
 
@@ -831,6 +833,57 @@ Teachers on this branch: the teacher path is unchanged (`check_rl_offline.py` wi
 branch with `student_camera:=true` 8/10 (section 13: 9/10). The same placement changes its outcome from run to run
 (`drone_pushed_closing` at 0.081 - 0.19 m against the 0.08 m limit, `propeller_strike`, `protective_stop`), so 10
 episodes do not separate the three.
+
+### `v2_rvi_augmd` (the realistic view for the teacher too)
+
+drone_grasp_rl trained the same student method twice (2026-12-28): (ii) `v2_rvii_augmd` from teacher t9 with the
+realistic marker view only for the student (above), (i) `v2_rvi_augmd` from `v2_rvi_teacher` (section 13), which saw
+the realistic view itself. Isaac on its realistic-view grid: (ii) 62.8 %, (i) 47.1 % (its teacher 51.0 %). Same network
+and inputs, so it runs unchanged. Same scene, placements and seeds as the tables above, clean image (2026-12-30):
+
+| point (group) | calm, `L2_deploy` + ArUco | calm, `L1` + model | gain 0.3, `L2_deploy` + ArUco | gain 0.3, `L1` + model |
+|---|---|---|---|---|
+| A (0.53, 0.18, 0.80) | success | `protective_stop` | `drone_pushed_closing` | `propeller_strike` |
+| `x70_y+00_z95` (B) | success | success | success | success |
+| `x55_y+00_z105` (C, above the filter box) | `failed:missed` | `failed:missed` | success | `failed:missed` |
+| `x55_y-30_z75` (D) | success | `time_out` | success | `drone_collision` |
+| A (0.59, -0.01, 0.78) | success | `drone_pushed_closing` | success | success |
+| `x55_y-20_z85` (B) | success | success | success | success |
+| `x55_y+00_z108` (C, above the filter box) | `failed:missed` | `failed:missed` | `failed:missed` | `failed:missed` |
+| `x80_y+00_z75` (D, in front of the gripper, not seen) | `time_out` | success | `time_out` | `drone_pushed_closing` |
+| **total** (`v2_rvii_augmd`) | 5/8 (6/8) | 3/8 (6/8) | 5/8 (7/8) | 3/8 (7/8) |
+
+- 16 / 32 against 26 / 32 for `v2_rvii_augmd`: the same order as in Isaac, so (ii) stays the choice.
+- `x80_y+00_z75` with ArUco: `time_out` in both runs, as its teacher (section 13: 0 / 8, no search); the (ii) student
+  reached it every time.
+- With `L1` + model it fails in more ways inside the box (protective stop, propeller strike, collision, pushing the
+  drone at the close).
+
+### Other student structures (candidates 9 and 7-R)
+
+The loader takes drone_grasp_rl's three student classes (`student_policy.MODELS`, all in the copied
+`student_models.py`), each built from the run's `agent.yaml`:
+
+| class | candidate (agent entry point) | groups read |
+|---|---|---|
+| `StudentModel` | Ours-C = 2-R+M (`rsl_rl_gru_m_cfg_entry_point`): `v2_rvii_augmd`, `v2_rvi_augmd` | all five (table above) |
+| `FrameAttentionModel` | 9 (`rsl_rl_frames_cfg_entry_point`): self-attention over the last 8 steps' tokens | `student` (56), `student_history`, `student_image` |
+| `CnnGruModel` | 7-R (`rsl_rl_cnn_gru_cfg_entry_point`): GRU over the query input and the pooled image vector | the same three |
+
+On the `-Student` tasks (candidates 9, 7-R) `student` is the teacher's 56 inputs alone (no predictor slot). The env
+there still computes the predictor and the candidate tokens, but these networks do not read them, so the node builds
+only the groups the run reads (`StudentInputs`: the predictor runs only when its output is read). The recurrent state
+(9: the past frame tokens and their valid mask; 7-R: the GRU) is reset at each episode start, as Isaac's
+`policy.reset(dones)`.
+
+Checks so far, with the smoke checkpoints of the realistic-view runs (`smoke_rvii9`, `smoke_rvii7r`, 1 iteration):
+both load strictly, step, and reset (no valid frame / GRU 0 after a reset). From the `v2_rvii_augmd` dump's teacher
+columns, the 56-input `student` equals the dump's 93-input `student` without the predictor slot, and
+`student_history` the dump's (difference 0; same terms, `realistic: all`, no student-only marker loss). In Gazebo
+(calm, `L2_deploy` + ArUco, 2 episodes each) both run end to end (frames, groups, recurrent state; the 1-iteration
+networks do not grasp), and `v2_rvii_augmd` after the change: 2 / 2, the five checks above unchanged. Network parity
+needs a dump of each trained run: `check_student_parity.py` replays the groups the run reads and compares the actions,
+and the recurrent state where the dump has it (`gru_h_out`, `frame_buf_out`).
 
 ### Limits
 
