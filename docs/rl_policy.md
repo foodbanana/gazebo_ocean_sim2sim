@@ -938,6 +938,43 @@ networks do not grasp), and `v2_rvii_augmd` after the change: 2 / 2, the five ch
 needs a dump of each trained run: `check_student_parity.py` replays the groups the run reads and compares the actions,
 and the recurrent state where the dump has it (`gru_h_out`, `frame_buf_out`).
 
+#### Candidate 9 `v2_rvii9_augmd` (2026-12-30)
+
+The (ii) recipe of `v2_rvii_augmd` (teacher t9, the realistic view for the student only, augmentation + marker loss) on
+candidate 9 (`FrameAttentionModel`, task `-Stab-Yaw-Student-NoFutTeacher-Aruco`, 1500 iterations). Checks with its
+parity dump (4 episodes, TF32 off there): actions within 4.8e-6 (0.00 of the tolerance), the frame buffer state
+within 9.5e-7, the gripper close decision never changes; `check_student_inputs.py`: `student`, `student_history`
+exact, `student_image` within 6e-8, predictor and image augmentation unchanged (PASS).
+
+Same scene, placements and seeds as the tables above, clean image:
+
+| point (group) | calm, `L2_deploy` + ArUco | calm, `L1` + model | gain 0.3, `L2_deploy` + ArUco | gain 0.3, `L1` + model |
+|---|---|---|---|---|
+| A (0.53, 0.18, 0.80) | success | `failed:opened` | success | success |
+| `x70_y+00_z95` (B) | `drone_pushed_closing` | success | success | success |
+| `x55_y+00_z105` (C, above the filter box) | `failed:missed` | `failed:missed` | `failed:missed` | success |
+| `x55_y-30_z75` (D) | success | success | success | `drone_lost` |
+| A (0.59, -0.01, 0.78) | success | success | success | success |
+| `x55_y-20_z85` (B) | success | success | success | success |
+| `x55_y+00_z108` (C, above the filter box) | `failed:missed` | `time_out` | success | `failed:missed` |
+| `x80_y+00_z75` (D, in front of the gripper, not seen) | `time_out` | success | `time_out` | success |
+| **total** (`v2_rvii_augmd`) | 4/8 (6/8) | 5/8 (6/8) | 6/8 (7/8) | 6/8 (7/8) |
+
+- 21 / 32 against 26 / 32 for `v2_rvii_augmd` (ArUco 10 / 16, model 11 / 16; at the A, B, D points 9 / 12 and
+  10 / 12 against 12 / 12 each).
+- `x80_y+00_z75` with ArUco: `time_out` in both runs, the marker never detected (0 of about 300 images), the gripper
+  stays 18 - 24 cm away; with the model input it succeeds. As `v2_rvi_augmd` and the teacher: no search for a drone
+  the marker input does not show. `v2_rvii_augmd`, which also reads the predictor slot and the candidate memory,
+  reached it every time.
+- `drone_lost` (gain 0.3, model): at 0.83 s, 37 cm from the grasp point, the drone is kicked off (velocity jump,
+  spin) at the moment the arm's `link2` reports a 140 N contact (protective stop limit 150 N): most likely the arm
+  hit the drone during a fast sideways move. `drone_collision` did not fire because the contact fell between two
+  policy steps; the node reads the contact force at the step as Isaac does (`net_forces_w`, `history_length=1`).
+- `x55_y+00_z108` (above the filter box) with ArUco and gain 0.3: the first success at this point (the students above
+  0 / 16, `v2_rvi_teacher` 0 / 8 in section 13); one episode, with the heave's help as at `x55_y+00_z105`.
+- Timing: frames 6.1 ms old on average, at most 8.33 ms, never late (4135 frames); input building + network 8.3 ms per
+  step on average.
+
 ### Limits
 
 - The predictor history at the start is the real past (above), Isaac's is the commanded motion: the first 8 s of an
