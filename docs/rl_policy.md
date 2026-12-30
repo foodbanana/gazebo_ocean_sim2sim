@@ -61,6 +61,7 @@ The checkpoint is not part of this repository. Give the path of `model_<n>.pt`; 
 | `server_copies/v2_rvi_teacher/model_2999.pt` | Stab-Yaw-NoFuture | teacher trained with the realistic view (`realistic: all`: finger occlusion, detection table); otherwise the same settings as t9 (env.yaml diff: only `realistic`, `num_envs`, paths). Section 13 |
 | `server_copies/v2_rvii_augmd/model_1499.pt` | Stab-Yaw-StudentF-NoFutTeacher-Aruco | image student (distillation, `StudentModel`): wrist RGB-D 128 x 96, predictor slot, grasp candidate tokens, GRU. Needs `student_camera:=true`. Section 14 |
 | `server_copies/v2_rvi_augmd/model_1499.pt` | Stab-Yaw-StudentF-NoFutTeacher-Aruco | the same student method distilled from `v2_rvi_teacher` (`realistic: all` for the teacher too; env.yaml diff: only `realistic`). Section 14 |
+| `server_copies/v2_s2rm9_augmd/model_1499.pt`, `v2_s2rm9_md/model_1499.pt` | Stab-Yaw-StudentF-NoFutTeacher | the Ours-C student from t9 before the realistic view, with / without the image augmentation. Section 14 |
 
 ## 4. Offline parity check
 
@@ -858,6 +859,31 @@ and inputs, so it runs unchanged. Same scene, placements and seeds as the tables
   reached it every time.
 - With `L1` + model it fails in more ways inside the box (protective stop, propeller strike, collision, pushing the
   drone at the close).
+
+### Students without the realistic view (`v2_s2rm9_augmd`, `v2_s2rm9_md`)
+
+The same Ours-C student before the realistic view (task `-StudentF-NoFutTeacher`, teacher t9; env.yaml diff to
+`v2_rvii_augmd`: no `realistic`, no `sticker_hide`, student-only marker loss beyond 0.15 m instead of 0.1 m):
+`v2_s2rm9_augmd` (augmentation + student-only marker loss; Isaac 64.7 % on the plain grid) and `v2_s2rm9_md` (marker
+loss only, no augmentation; Isaac 64.7 % too, but 53.3 % on unseen backgrounds with the far marker removed).
+Same scene, placements and seeds as above, clean image, calm + gain 0.3 (16 episodes per cell, 2026-12-30):
+
+| student | `L2_deploy` + ArUco | `L1` + model |
+|---|---|---|
+| `v2_rvii_augmd` (realistic view for the student) | 13 / 16 | 13 / 16 |
+| `v2_s2rm9_augmd` (no realistic view) | 8 / 16 | 12 / 16 |
+| `v2_s2rm9_md` (no realistic view, no augmentation) | 8 / 16 | 11 / 16 |
+| `v2_rvi_augmd` (realistic view for the teacher too, above) | 10 / 16 | 6 / 16 |
+
+- The model drone input runs with the plain view in Gazebo (`measure.DroneEstimateModel`: `realistic` off), so it
+  cannot show the realistic view's effect; there the three t9 students are close (13, 12, 11).
+- With ArUco (the marker detected in the image, lost when the fingers cover it near the close) the students trained
+  without the realistic view fail at the points inside the box: 7 / 12 each at the A, B, D points against 12 / 12 for
+  `v2_rvii_augmd`, 9 of the 10 failures there `drone_pushed_closing` (the close comes late and the gripper pushes the
+  drone). `v2_rvii_augmd` never pushed the drone with ArUco and the clean image (once with `image_aug:=train`, above).
+  This is the Gazebo counterpart of the reason for the realistic view.
+- Augmentation (augmd against md): no difference here (8 / 8, 12 / 11). Isaac showed its effect only with the far
+  marker removed on unseen backgrounds; in these runs the marker input is there, so the image is not stressed.
 
 ### Other student structures (candidates 9 and 7-R)
 
