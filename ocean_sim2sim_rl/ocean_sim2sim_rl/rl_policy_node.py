@@ -38,6 +38,12 @@ Topics out: /joint_command, /gripper/command, /rl/status (JSON per policy step),
             /rl/wrist_view (policy view), /rl/student_view (image student: its RGB-D input, while subscribed)
 Services:   /rl/start (std_srvs/Trigger): start an episode at the next tick (after /sim/reset of the scene);
             /rl/stop: end it. The drone is switched off by /sim/drone_kill when the judge confirms the grasp.
+
+Free run (free_run: rc = while the transmitter flies the drone, on, off; key f): for watching, not Isaac. The episode
+does not end on the judge, the terminations or the time out: each is printed when it starts (the result keeps them
+and Isaac's own end) and the policy goes on until x, /rl/stop or the scene's reset. After a failed close (drone motors
+still on) the gripper opens again, the judge starts over and the policy may close again once the fingers are open.
+The protective stop and a missing student frame still end it.
 """
 import json
 import math
@@ -70,11 +76,13 @@ from .aruco import ArucoDrone, corner_rectangle_check
 from .base_imu import ImuBaseEstimator, fixed_transform
 from .agent import BASE_LEVELS, DRONE_SOURCES, Agent, default_joint_pos
 from .control import kinematics
-from .episode import CLOSING, PHASE_NAMES, RobotBodies, State
+from .episode import CLOSING, FAILED, PHASE_NAMES, RobotBodies, State
 from .offline_scenario import scripted_action
 from .policy import Checkpoint
 
 NS = 1_000_000_000
+FREE_RUN = ('rc', 'on', 'off')
+REOPEN_ANGLE = 0.05           # [rad] free run: the policy may close the gripper again once it is this far open
 
 
 def stamp_ns(stamp):
@@ -187,6 +195,8 @@ class RlPolicyNode(Node):
         self.push_reference = str(p('push_reference', 'model').value)
         if self.push_reference not in push_reference.MODES:
             raise ValueError(f'push_reference must be one of {push_reference.MODES}: {self.push_reference}')
+        # free run (module docstring): rc / on / off, read at /rl/start (may be changed between episodes; key f)
+        self.free_run = str(p('free_run', 'rc').value)
         self.keys = bool(p('keys', True).value)         # keys in this terminal (s start, x stop, b / m inputs, i, h)
         self.start_tol = math.radians(float(p('start_pose_tolerance_deg', 3.0).value))
         self.last_result = None
@@ -743,6 +753,10 @@ class RlPolicyNode(Node):
                 if self.kill_cli.service_is_ready():
                     self.kill_cli.call_async(Trigger.Request())
             self._record(ep, s, after_judge=True)
+            if reasons and ep['isaac_end'] is None:
+                ep['isaac_end'] = (round(s.time - ep['t0'], 3), list(reasons))
+            if ep['free']:
+                done = self._free_step(ep, ag, s, reasons)
             if done:
                 self._end(reasons)
                 return
@@ -758,6 +772,35 @@ class RlPolicyNode(Node):
         ep['k_next'] = k + 1
         ep['ticks'] += 1
         self._timing(w0)
+
+    def _free_step(self, ep, ag, s, reasons):
+        """Free run, after the judge and the terminations of a policy step: prints each of Isaac's episode ends when it
+        starts (time_out once, the others at most once a second) and goes on; after a failed close with the drone
+        motors on, the gripper opens again (Agent.retry, _act). Returns False: the episode goes on."""
+        t = round(s.time - ep['t0'], 2)
+        for r in reasons:
+            if r in ep['active'] or t - ep['noted'].get(r, -1e9) < 1.0 or (r == 'time_out' and r in ep['noted']):
+                continue
+            ep['noted'][r] = t
+            ep['events'].append([t, r])
+            if r == 'success':
+                ep['successes'] += 1
+                what = ('the drone is held' + (' with its motors off' if ep['killed'] else '')
+                        + '; x stops the policy, r in the scene terminal brings the next drone')
+            elif r.startswith('failed:'):
+                ep['failed_closes'] += 1
+                what = ('the drone motors are off: r in the scene terminal for the next drone' if ep['killed'] else
+                        'the gripper opens again, the policy may close again once it is open')
+            elif r == 'time_out':
+                what = f'Isaac\'s episode length {ag.max_steps * self.ck.step_dt:.0f} s; the policy goes on'
+            else:
+                what = 'the policy goes on'
+            self._note(f'[FREE] {t:.2f} s: {r} (Isaac ends the episode here) -> {what}')
+        ep['active'] = set(reasons)
+        if ag.judge.phase == FAILED and not ep['killed']:
+            ag.retry(float(s.gripper_angle))
+            ep['reopen'] = True
+        return False
 
     def _image_input(self, ep, ns, js):
         """The image student's RGB-D input of the policy step at tick ns (None: not a student, or no frame)."""
@@ -839,7 +882,9 @@ class RlPolicyNode(Node):
                                  rot.quat_apply_inverse(s.base_quat, ag.judge.grasp_point_w(s) - s.base_pos)[0]],
             'history_s': round(len(past[0]) * self.ck.step_dt, 1) if past is not None else None,
             'max_track_err': 0.0, 'min_dist': math.inf, 'wall0': time.time(),
-            'images': [], 'det_t': s.time, 'n_dets': 0, 'img_age': [], 'img_late': 0, 'policy_ms': []}
+            'images': [], 'det_t': s.time, 'n_dets': 0, 'img_age': [], 'img_late': 0, 'policy_ms': [],
+            'free': self.free_run == 'on' or (self.free_run == 'rc' and self.px4_manual), 'isaac_end': None,
+            'events': [], 'active': set(), 'noted': {}, 'reopen': False, 'successes': 0, 'failed_closes': 0}
         s.drone_reference = self._drone_reference(ep, s)
         img = self._image_input(ep, ns, js)
         if self.is_student and img is None:
@@ -861,7 +906,9 @@ class RlPolicyNode(Node):
         if self.key_reader is not None and self.key_reader.old is not None:
             self._say(f'[START] episode {ep["index"]}: grasp point {np.round(g, 3).tolist()} in the arm base, '
                       + ('inside the training box' if not out else 'OUTSIDE the training box: ' + ', '.join(out))
-                      + (', drone flown by the transmitter' if ep['manual'] else ''))
+                      + (', drone flown by the transmitter' if ep['manual'] else '')
+                      + ('\n  free run: Isaac\'s episode ends are printed, the policy goes on until x (or r in the '
+                         'scene terminal)' if ep['free'] else ''))
 
     def _act(self, ep, s):
         action = None
@@ -870,6 +917,12 @@ class RlPolicyNode(Node):
         elif self.test_action == 'scripted':
             action = scripted_action(vars(s))
         a, g = self.agent.act(s, action)
+        if ep['reopen']:                             # free run after a failed close: open before the next close
+            if float(s.gripper_angle) > REOPEN_ANGLE:
+                self.agent.grip.reset()
+                g = self.agent.grip.open_pos
+            else:
+                ep['reopen'] = False
         raw = min(self.gripper_raw_max, max(0.0, g / self.gripper_upper * self.gripper_raw_max))
         if ep['gripper_cmd'] != raw:
             ep['gripper_cmd'] = raw
@@ -919,7 +972,7 @@ class RlPolicyNode(Node):
         res = {'episode': ep['index'], 'seed': ep['seed'], 'checkpoint': f'{self.ck.run_name}/{self.ck.path.name}',
                'base_level': self.base_level, 'drone_source': self.drone_source, 'test_action': self.test_action,
                'reasons': reasons,
-               'success': reasons == ['success'], 'steps': ag.step_count,
+               'success': (ep['isaac_end'][1] if ep['isaac_end'] else reasons) == ['success'], 'steps': ag.step_count,
                'duration_s': round(ag.step_count * self.ck.step_dt, 3), 'judge': ag.judge.summary(),
                'drone_start_base': ep['drone_start_base'], 'min_dist': round(ep['min_dist'], 4),
                'grasp_start_base': ep['grasp_start_base'], 'in_train_box': ep['in_train_box'],
@@ -944,12 +997,22 @@ class RlPolicyNode(Node):
                             'age_ms': None if not len(ages) else {'mean': round(float(ages.mean()), 2),
                                                                   'max': round(float(ages.max()), 2)},
                             'aug': self.img_aug.params() if self.img_aug is not None else None}
+        if ep['free']:
+            ie = ep['isaac_end']
+            res['free_run'] = {'isaac_end': ie, 'successes': ep['successes'], 'failed_closes': ep['failed_closes'],
+                               'events': ep['events'][:200]}
         self.episode_pub.publish(String(data=json.dumps(res)))
         self.last_result = res
         if self.key_reader is not None and self.key_reader.old is not None:
             j = res['judge']
-            self._say(f'===== episode {ep["index"]}: {"SUCCESS" if res["success"] else "FAILED"} {reasons} after '
-                      f'{res["duration_s"]} s (base {self.base_level}, drone {self.drone_source}); close '
+            if ep['free']:
+                head = (f'===== episode {ep["index"]} (free run): ended {reasons} after {res["duration_s"]} s, '
+                        f'{ep["successes"]} success, {ep["failed_closes"]} failed closes; Isaac would have ended it '
+                        + (f'at {ie[0]} s {ie[1]}' if ie else 'later') + ' (')
+            else:
+                head = (f'===== episode {ep["index"]}: {"SUCCESS" if res["success"] else "FAILED"} {reasons} after '
+                        f'{res["duration_s"]} s (')
+            self._say(f'{head}base {self.base_level}, drone {self.drone_source}); close '
                       f'{j.get("dist_close")} m from the grasp point =====  -> scene terminal: r to reset'
                       + ('\n  (a stick was off centre while the fingers closed: PX4 had no position setpoint, the '
                          'drone_pushed reference is rough then; hold the sticks still for the grasp)'
@@ -1027,6 +1090,9 @@ class RlPolicyNode(Node):
         aug = str(self.get_parameter('image_aug').value)
         if not why and aug not in student_inputs.ImageAug.MODES:
             why = f'image_aug must be one of {student_inputs.ImageAug.MODES}: {aug}'
+        free = str(self.get_parameter('free_run').value)
+        if not why and free not in FREE_RUN:
+            why = f'free_run must be one of {FREE_RUN}: {free}'
         if not why and level in measure.BaseMeasurement.IMU_LEVELS:
             if self.imu_est is None or self.imu_est.t is None:
                 why = f'base_level {level}: no IMU estimate (no {self.imu_topic} yet, or IMU link {self.imu_link})'
@@ -1045,6 +1111,7 @@ class RlPolicyNode(Node):
             self.base_level, self.drone_source = level, source
             self.get_logger().info(f'inputs changed: base {level}, drone {source}')
         self.episode_seed = int(self.get_parameter('episode_seed').value)
+        self.free_run = free
         p_aug = float(self.get_parameter('image_aug_p').value)
         if aug == 'off' or not self.is_student:
             self.img_aug = None
@@ -1066,6 +1133,12 @@ class RlPolicyNode(Node):
     def _say(text):
         print(f'\n{text}', flush=True)
 
+    def _note(self, text):
+        if self.key_reader is not None and self.key_reader.old is not None:
+            self._say(text)
+        else:
+            self.get_logger().info(text)
+
     def _on_keys(self):
         while True:
             try:
@@ -1083,6 +1156,8 @@ class RlPolicyNode(Node):
                 self._cycle('base_level', list(BASE_LEVELS))
             elif key == 'm':
                 self._cycle('drone_source', list(DRONE_SOURCES))
+            elif key == 'f':
+                self._cycle('free_run', list(FREE_RUN))
             elif key == 'i':
                 self._info()
             elif key in ('h', '?'):
@@ -1096,6 +1171,9 @@ class RlPolicyNode(Node):
 
     def _info(self):
         r = self.last_result
+        free = self.get_parameter('free_run').value
+        free_now = ('' if free != 'rc' else ' = on (the transmitter flies the drone)' if self.px4_manual
+                    else ' = off (no transmitter flight)')
         lines = ['[STATE]',
                  f'  checkpoint {self.ck.run_name}/{self.ck.path.name} ({self.ck.kind})',
                  *(['  student camera: ' + (f'{len(self.st_frames)} recent frames' if self.st_frames else
@@ -1103,7 +1181,9 @@ class RlPolicyNode(Node):
                     f'  image augmentation: {self.get_parameter("image_aug").value}'] if self.is_student else []),
                  f'  next start: base {self.get_parameter("base_level").value}, drone '
                  f'{self.get_parameter("drone_source").value}',
-                 '  episode: ' + ('running' if self.episode is not None else 'none'),
+                 f'  free run (next start): {free}{free_now}',
+                 '  episode: ' + ('running' + (' (free run)' if self.episode['free'] else '')
+                                  if self.episode is not None else 'none'),
                  '  arm: ' + (self._arm_at_start() or 'at the start pose'),
                  '  IMU estimate: ' + ('none' if self.imu_est is None or self.imu_est.t is None else
                                        'ready' if self.imu_est.ready else
@@ -1119,7 +1199,8 @@ class RlPolicyNode(Node):
 
 
 KEY_HELP = ('[policy keys] s start the policy | x stop it | b base input (L2 -> L1 -> L1_truth -> L2_imu -> L2_deploy) | '
-            'm drone input (model / aruco) | i state | h help   (reset and drone motors off: in the scene terminal)')
+            'm drone input (model / aruco) | f free run (rc / on / off) | i state | h help   (reset and drone motors '
+            'off: in the scene terminal)')
 
 
 def main():

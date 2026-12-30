@@ -20,7 +20,7 @@ import torch
 
 from . import measure, rot, student_inputs
 from .control import GripperClose, TcpIncrement
-from .episode import APPROACH, Judge, State, Terminations, drone_truth
+from .episode import APPROACH, HOLDING, SUCCESS, Judge, State, Terminations, drone_truth
 
 TERMS = {
     'arm_joint_pos': 6, 'arm_joint_vel': 6, 'gripper_pos': 1, 'gripper_closing': 1, 'tcp_pos': 3, 'tcp_target': 3,
@@ -221,10 +221,20 @@ class Agent:
         self.done, self.reasons = bool(reasons), reasons
         return self.done, reasons
 
+    def retry(self, gripper_angle):
+        """Free run (not Isaac: there a failed close ends the episode): the gripper latch opens, the judge and the
+        terminations start over; the arm, the input models and the policy's memory go on."""
+        self.grip.reset()
+        self.judge.reset(gripper_angle)
+        self.term.reset()
+        self.done, self.reasons = False, []
+
     @property
     def kill_drone(self):
-        """The judge confirmed the grasp: the drone's motors stop (Isaac: was_killed)."""
-        return self.judge.was_killed
+        """The judge confirmed the grasp: the drone's motors stop. Isaac's was_killed (phase >= HOLDING) is also true
+        after a failed close (FAILED), where its episode ends at the same step; here only holding / success count, so
+        a miss does not drop the drone (free run goes on, and the transmitter keeps flying it)."""
+        return self.judge.phase in (HOLDING, SUCCESS)
 
     def status(self):
         a = self.arm

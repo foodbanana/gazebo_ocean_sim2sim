@@ -139,6 +139,7 @@ role:
 | | `x` | stop it (the arm stays where it is) |
 | | `b` | base input for the next start: L2 -> L1 -> L1_truth -> L2_imu -> L2_deploy |
 | | `m` | drone input for the next start: model / aruco |
+| | `f` | free run for the next start: rc (on while the transmitter flies the drone) / on / off (section "Flying the drone with the transmitter") |
 | | `i` | state: checkpoint, next inputs, episode, arm at the start pose, IMU estimate, ArUco detector, last result |
 | | `h` | help |
 
@@ -191,6 +192,29 @@ ros2 launch ocean_sim2sim_bringup wamv_arm.launch.py ground_truth:=true arm_comm
   centre while the fingers closed (`sticks_moved_closing`, also printed in terminal 2).
 - Fake Pico runs (calm water, sticks released, `L2_deploy`): 7/7 grasps with the model and ArUco drone inputs.
 
+**Free run** (`free_run`, default `rc`: on whenever the transmitter flies the drone at the start; `on` / `off`; key `f`
+in terminal 2). For watching, not an Isaac episode:
+
+- Isaac's episode ends (judge success / failure, the termination terms such as `drone_lost`, `left_after_near`,
+  `workspace_exit`, `drone_pushed_closing`, and the 10 s time out) do not end the episode. Each is printed when it
+  starts (`[FREE] 3.43 s: failed:missed (Isaac ends the episode here) -> ...`), and the policy goes on until `x`
+  (terminal 2) or `r` (terminal 1).
+- After a failed close (`missed`, close `timeout`, `opened`, `slip` before the motors stopped) the gripper opens
+  again, the judge starts over and the policy may close again once the fingers are open (0.05 rad). The arm, the
+  input models and the policy's memory go on (the policy never sees the failed phase).
+- A confirmed grasp stops the drone's motors as always (`kill_drone`); then `r` brings the next drone.
+- The protective stop and a missing student camera frame still end the episode.
+- The result (`/rl/episode`, `episodes.jsonl`) has `free_run`: Isaac's own end (`isaac_end`: time and reasons, also
+  what `success` is computed from), the successes, the failed closes and the events. The policy has no time input
+  (`time_left` is a critic term), so running past 10 s gives it no input it did not see in training.
+- Checked with a fake Pico (`v2_rvii_augmd`, `L2_deploy` + ArUco, calm water, 2026-12-30): throttle stick full up
+  for 1.5 s as the fingers start closing -> `failed:missed` at 2.8 s (motors stay on), the gripper opens, throttle
+  full down for 1.5 s brings the drone back -> the policy closes again at 6.9 s (`propeller_strike` and
+  `drone_pushed_closing` printed on the way) -> `success` at 9.6 s, motors off, `time_out` printed at 10 s, the
+  policy ran on until stopped at 21.6 s. With `free_run:=off` the same transmitter flight ends at Isaac's first end
+  as before (`success` at 4.0 s). The drone dropped onto the arm by `k` while the fingers close ends a free run with
+  the protective stop, as designed.
+
 Without keys (scripts), the same through the services:
 
 ```bash
@@ -225,7 +249,8 @@ Other parameters:
 | `seed` | 0 | measurement draws per episode: seed + 1000 x episode |
 | `episode_seed` | -1 | >= 0: the measurement seed of the next episodes instead (`rl_eval` sets it per placement) |
 | `base_level`, `drone_source` | L2, model | read again at each `/rl/start`: a change rebuilds the input models, no restart needed |
-| `kill_drone` | true | `/sim/drone_kill` when the judge confirms the grasp (Isaac: thrust cut) |
+| `kill_drone` | true | `/sim/drone_kill` when the judge confirms the grasp (Isaac: thrust cut). Isaac's `was_killed` (phase >= holding) is also true after a failed close, where its episode ends at that step; here a miss does not stop the motors |
+| `free_run` | rc | `rc` / `on` / `off`: episode ends noted only, gripper opened again after a failed close (section 5, transmitter) |
 | `test_action` | '' | plumbing checks instead of the actor: `zero` (arm still, gripper open) or `scripted` (steer onto the true grasp point, close) |
 | `aruco_shadow` | true | with `drone_source:=model`, also run the ArUco estimate and log it (not fed to the actor) |
 | `image_topic`, `camera_info_topic` | `/cam/wrist/color/image_raw`, `.../camera_info` | wrist color image for the ArUco input |
