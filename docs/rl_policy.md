@@ -975,6 +975,36 @@ Same scene, placements and seeds as the tables above, clean image:
 - Timing: frames 6.1 ms old on average, at most 8.33 ms, never late (4135 frames); input building + network 8.3 ms per
   step on average.
 
+#### Candidate 7-R `v2_rvii7r_augmd` (2026-12-31)
+
+The same recipe on candidate 7-R (`CnnGruModel`, same task, 1500 iterations). Parity dump: actions within 6.4e-5
+(0.01 of the tolerance), GRU state within 8.2e-6, the gripper close decision never changes; `check_student_inputs.py`
+PASS as for candidate 9. Same scene, placements and seeds, clean image:
+
+| point (group) | calm, `L2_deploy` + ArUco | calm, `L1` + model | gain 0.3, `L2_deploy` + ArUco | gain 0.3, `L1` + model |
+|---|---|---|---|---|
+| A (0.53, 0.18, 0.80) | success | success | success | success |
+| `x70_y+00_z95` (B) | success | success | success | success |
+| `x55_y+00_z105` (C, above the filter box) | `failed:missed` | `failed:missed` | success | `failed:missed` |
+| `x55_y-30_z75` (D) | success | success | success | success |
+| A (0.59, -0.01, 0.78) | success | success | success | success |
+| `x55_y-20_z85` (B) | success | success | success | success |
+| `x55_y+00_z108` (C, above the filter box) | `time_out` | `time_out` | `failed:missed` | `failed:missed` |
+| `x80_y+00_z75` (D, in front of the gripper, not seen) | `time_out` | success | `drone_pushed_closing` | success |
+| **total** (`v2_rvii_augmd`) | 5/8 (6/8) | 6/8 (6/8) | 6/8 (7/8) | 6/8 (7/8) |
+
+- 23 / 32 (ArUco 11 / 16, model 12 / 16). At the A, B, D points: ArUco 10 / 12, model 12 / 12; the two ArUco failures
+  are both at `x80_y+00_z75`.
+- `x80_y+00_z75` with ArUco: in calm water the marker is never detected (0 of 301 images) and the gripper stays 18 cm
+  away, as candidate 9; with waves the boat motion brings the marker into view (17 detections), the arm goes in late
+  and closes 6.7 cm from the grasp point, pushing the drone 31 cm. With the model input it succeeds in both runs, but
+  slowly (8.1 s; `v2_rvii_augmd` 4.1 - 4.5 s).
+- The realistic-view students (ii) in Gazebo against Isaac's realistic-view grid (new evaluation judge, drone_grasp_rl
+  `v2_plan.md` 12/31): Ours-C `v2_rvii_augmd` 26 / 32 (Isaac 70.1 %), 7-R 23 / 32 (66.9 %), 9 21 / 32 (64.3 %): the same
+  order. The gap is in the marker-less start in front of the gripper and, for 9, in pushing the drone inside the box.
+- Timing: frames 6.1 ms old on average, at most 8.33 ms, never late (4498 frames); input building + network 7.6 ms per
+  step on average.
+
 ### Limits
 
 - The predictor history at the start is the real past (above), Isaac's is the commanded motion: the first 8 s of an
