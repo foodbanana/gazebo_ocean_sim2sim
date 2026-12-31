@@ -251,6 +251,7 @@ Other parameters:
 | `base_level`, `drone_source` | L2, model | read again at each `/rl/start`: a change rebuilds the input models, no restart needed |
 | `kill_drone` | true | `/sim/drone_kill` when the judge confirms the grasp (Isaac: thrust cut). Isaac's `was_killed` (phase >= holding) is also true after a failed close, where its episode ends at that step; here a miss does not stop the motors |
 | `free_run` | rc | `rc` / `on` / `off`: episode ends noted only, gripper opened again after a failed close (section 5, transmitter) |
+| `judge` | train | grasp judge, read at each `/rl/start`: `train` = the run's (env.yaml, as in training: confirmed when the fingers stop, below `stall_speed` 0.05 rad/s, inside the angle range for 0.5 s); `eval` = drone_grasp_rl's evaluation judge since 2026-12-30 (`stall_speed=1000.0`: 0.5 s inside the angle range confirms; section 14) |
 | `test_action` | '' | plumbing checks instead of the actor: `zero` (arm still, gripper open) or `scripted` (steer onto the true grasp point, close) |
 | `aruco_shadow` | true | with `drone_source:=model`, also run the ArUco estimate and log it (not fed to the actor) |
 | `image_topic`, `camera_info_topic` | `/cam/wrist/color/image_raw`, `.../camera_info` | wrist color image for the ArUco input |
@@ -1004,6 +1005,34 @@ PASS as for candidate 9. Same scene, placements and seeds, clean image:
   order. The gap is in the marker-less start in front of the gripper and, for 9, in pushing the drone inside the box.
 - Timing: frames 6.1 ms old on average, at most 8.33 ms, never late (4498 frames); input building + network 7.6 ms per
   step on average.
+
+#### The evaluation judge without the stall condition (`judge:=eval`, 2026-12-31)
+
+drone_grasp_rl evaluates since 2026-12-30 with the stall condition off (`stall_speed=1000.0`, training unchanged):
+0.5 s inside the angle range (0.5 - 0.7 rad) confirms the grasp, the fingers need not stop. `-p judge:=eval` does the
+same here (parameter table above). An empty close must not confirm: Isaac's passes the range in 0.4 s; in Gazebo the 47
+missed closes of the runs above stayed 0.37 - 0.40 s in it (30 Hz samples), below the 0.5 s.
+
+The three realistic-view students again, same scene, placements and seeds as the tables above (`train` = the tables
+above):
+
+| student | judge | `L2_deploy` + ArUco | `L1` + model | total |
+|---|---|---|---|---|
+| `v2_rvii_augmd` (Ours-C) | train / eval | 13/16 / 13/16 | 13/16 / 13/16 | 26/32 / 26/32 |
+| `v2_rvii7r_augmd` (7-R) | train / eval | 11/16 / 10/16 | 12/16 / 13/16 | 23/32 / 23/32 |
+| `v2_rvii9_augmd` (9) | train / eval | 10/16 / 9/16 | 11/16 / 12/16 | 21/32 / 21/32 |
+
+- Totals and order unchanged. Isaac's rates rose with this judge (Ours 64.7 -> 71.2 % on the plain grid: grasps whose
+  fingers kept moving were not confirmed before); the Gazebo failures are of other kinds (misses above the filter box,
+  no search for the unseen drone at `x80_y+00_z75`).
+- The confirmation comes 1.43 - 1.47 s after the close command (train: 1.57 - 2.43 s), 0.44 s earlier on average in
+  the 65 episodes that succeed with both; the pull after the grip now falls in the hold, so the drone displacement
+  counted in the closing stage drops from 2.1 cm to 0.1 cm on average.
+- Calm water (the runs repeat closely): 2 of 48 episodes change, both candidate 9 and both to success
+  (`failed:opened`, and `drone_pushed_closing` with a 3.6 cm push, which now ends the closing stage before the pull).
+- Gain 0.3: 10 of 48 change, both ways, mostly at the two C points above the filter box, where the outcome depends on
+  the wave phase at the close (not repeated between launches). Two candidate 9 episodes fail in the hold instead
+  (`failed:slip`, `failed:opened`): confirmed 0.07 - 0.17 s earlier, while the fingers were still moving.
 
 ### Limits
 

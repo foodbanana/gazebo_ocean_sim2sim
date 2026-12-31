@@ -22,6 +22,9 @@ from . import measure, rot, student_inputs
 from .control import GripperClose, TcpIncrement
 from .episode import APPROACH, HOLDING, SUCCESS, Judge, State, Terminations, drone_truth
 
+JUDGES = ('train', 'eval')
+EVAL_STALL_SPEED = 1000.0    # [rad/s] drone_grasp_rl evaluation override of the judge's stall_speed (stall condition off)
+
 TERMS = {
     'arm_joint_pos': 6, 'arm_joint_vel': 6, 'gripper_pos': 1, 'gripper_closing': 1, 'tcp_pos': 3, 'tcp_target': 3,
     'drone': 13, 'base': 14, 'actions': 4, 'phase': 3, 'gripper_yaw': 2,
@@ -92,6 +95,7 @@ class Agent:
             self.student = student_inputs.StudentInputs(ck.env, self.step_dt, arm_cfg['stabilize'], TERM_FUNCS,
                                                         ck.student.shapes)
         self.groups = None
+        self.judge_mode = 'train'
         self.judge = Judge(ck.termination_params('grasp_success'))
         self.term = Terminations(ck, self.arm._ws_lo, self.arm._ws_hi)
         self.max_steps = int(round(ck.episode_length_s / self.step_dt))
@@ -220,6 +224,19 @@ class Agent:
             reasons.append('time_out')
         self.done, self.reasons = bool(reasons), reasons
         return self.done, reasons
+
+    def set_judge(self, mode):
+        """``train``: the run's judge (env.yaml, as in training); ``eval``: drone_grasp_rl's evaluation judge since
+        2026-12-30 (no stall condition: ``env.terminations.grasp_success.params.stall_speed=1000.0``; the angle range
+        for ``confirm_time`` confirms). Takes effect at the next :meth:`reset`."""
+        if mode not in JUDGES:
+            raise ValueError(f'judge must be one of {JUDGES}: {mode}')
+        if mode != self.judge_mode:
+            params = dict(self.ck.termination_params('grasp_success'))
+            if mode == 'eval':
+                params['stall_speed'] = EVAL_STALL_SPEED
+            self.judge = Judge(params)
+            self.judge_mode = mode
 
     def retry(self, gripper_angle):
         """Free run (not Isaac: there a failed close ends the episode): the gripper latch opens, the judge and the

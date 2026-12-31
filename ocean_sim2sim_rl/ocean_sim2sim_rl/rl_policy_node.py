@@ -74,7 +74,7 @@ from sensor_msgs.msg import CameraInfo, Image, Imu
 from . import measure, push_reference, rot, student_inputs, wrist_view
 from .aruco import ArucoDrone, corner_rectangle_check
 from .base_imu import ImuBaseEstimator, fixed_transform
-from .agent import BASE_LEVELS, DRONE_SOURCES, Agent, default_joint_pos
+from .agent import BASE_LEVELS, DRONE_SOURCES, JUDGES, Agent, default_joint_pos
 from .control import kinematics
 from .episode import CLOSING, FAILED, PHASE_NAMES, RobotBodies, State
 from .offline_scenario import scripted_action
@@ -197,6 +197,9 @@ class RlPolicyNode(Node):
             raise ValueError(f'push_reference must be one of {push_reference.MODES}: {self.push_reference}')
         # free run (module docstring): rc / on / off, read at /rl/start (may be changed between episodes; key f)
         self.free_run = str(p('free_run', 'rc').value)
+        # grasp judge: train = the run's (env.yaml), eval = drone_grasp_rl's evaluation judge without the stall
+        # condition (agent.Agent.set_judge); read at /rl/start
+        p('judge', 'train')
         self.keys = bool(p('keys', True).value)         # keys in this terminal (s start, x stop, b / m inputs, i, h)
         self.start_tol = math.radians(float(p('start_pose_tolerance_deg', 3.0).value))
         self.last_result = None
@@ -974,6 +977,7 @@ class RlPolicyNode(Node):
                'reasons': reasons,
                'success': (ep['isaac_end'][1] if ep['isaac_end'] else reasons) == ['success'], 'steps': ag.step_count,
                'duration_s': round(ag.step_count * self.ck.step_dt, 3), 'judge': ag.judge.summary(),
+               'judge_mode': ag.judge_mode,
                'drone_start_base': ep['drone_start_base'], 'min_dist': round(ep['min_dist'], 4),
                'grasp_start_base': ep['grasp_start_base'], 'in_train_box': ep['in_train_box'],
                'max_track_err_deg': round(math.degrees(ep['max_track_err']), 3), 'killed': ep['killed'],
@@ -1093,6 +1097,9 @@ class RlPolicyNode(Node):
         free = str(self.get_parameter('free_run').value)
         if not why and free not in FREE_RUN:
             why = f'free_run must be one of {FREE_RUN}: {free}'
+        judge = str(self.get_parameter('judge').value)
+        if not why and judge not in JUDGES:
+            why = f'judge must be one of {JUDGES}: {judge}'
         if not why and level in measure.BaseMeasurement.IMU_LEVELS:
             if self.imu_est is None or self.imu_est.t is None:
                 why = f'base_level {level}: no IMU estimate (no {self.imu_topic} yet, or IMU link {self.imu_link})'
@@ -1110,6 +1117,9 @@ class RlPolicyNode(Node):
             self.agent = self._agent(level, source)
             self.base_level, self.drone_source = level, source
             self.get_logger().info(f'inputs changed: base {level}, drone {source}')
+        if judge != self.agent.judge_mode:
+            self.get_logger().info(f'grasp judge: {self.agent.judge_mode} -> {judge}')
+        self.agent.set_judge(judge)
         self.episode_seed = int(self.get_parameter('episode_seed').value)
         self.free_run = free
         p_aug = float(self.get_parameter('image_aug_p').value)
@@ -1182,6 +1192,7 @@ class RlPolicyNode(Node):
                  f'  next start: base {self.get_parameter("base_level").value}, drone '
                  f'{self.get_parameter("drone_source").value}',
                  f'  free run (next start): {free}{free_now}',
+                 f'  grasp judge (next start): {self.get_parameter("judge").value}',
                  '  episode: ' + ('running' + (' (free run)' if self.episode['free'] else '')
                                   if self.episode is not None else 'none'),
                  '  arm: ' + (self._arm_at_start() or 'at the start pose'),
